@@ -1,0 +1,8 @@
+[package]
+name = "mochi-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Platform-neutral local cursor-pet rules and sprite selection"
+[lib]
+path = "src/lib.rs"
