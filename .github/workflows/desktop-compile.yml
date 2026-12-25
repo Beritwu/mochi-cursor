@@ -36,6 +36,7 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npm run check-model
+          npm run check-rig
           npm run build
       - name: Compile embedded desktop host
         working-directory: apps/desktop/src-tauri

@@ -18,3 +18,8 @@ to the extent rights are held. The Blender scene is an authoring reference;
 the GLB is its runtime export with the authored standing ink vertex color
 promoted to the standard COLOR_0 semantic. No competitor's mesh or source code
 is included.
+
+The R01d original black-cat layered PNGs, registered source drawings, two
+sample outfits, and editable OpenBone documents are supplied under the same
+example-asset CC BY 4.0 terms, to the extent project rights are held. Official
+or creator commercial packs may have separate content licenses.

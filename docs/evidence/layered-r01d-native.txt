@@ -1,0 +1,1 @@
+Windows x64 embedded Tauri build: PASS; OpenBone native --smoke exit 0; Browser canvas cases: 23/23. Human desktop acceptance pending.

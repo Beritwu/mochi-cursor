@@ -1,47 +1,38 @@
-# Mochi Cursor / 墨奇猫咪
+# Mochi Cursor / 墨池猫
 
-一个开源、可扩展的桌面休闲宠物与鼠标伙伴运行时。公开部分包括角色资源规范、动作规则、透明桌面宿主和基础猫咪素材。不包含商业商城、社交结算、付费币、Joi 远程管理或任何账号服务。
+开源、可扩展的跨平台桌面宠物运行时。角色素材、换装、动画、工具和资源规范开源；社交与游戏玩法独立于此仓库。官方 MOD 商店未来可分发免费及付费角色资源，不限制本地创作。
 
-## 实时 3D 原型
+## 主线：分层 2D 骨骼 (R01d)
 
-统一主线：**Rust + Tauri 2 + Three.js + GLB**。黑猫使用用户确认的 R05d 插画式造型和 R06 基础骨骼，采用平涂贴面眼睛和本地透明描边。原 2D 角色包保留为兼容路径。
+Rust + Tauri 2 + OpenBone 0.5.0 + Canvas2D。用原有黑猫插画拆分五个独立方向、镜像为八方向，另有卧睡姿态。身体与服饰分层，换装时复用动作和骨骼。
 
-目前为开发预览，不是正式发行版：
+- 69 张透明图层，六套可编辑 OpenBone 文档，两个可独立混搭的头饰和颈饰组合。
+- 九个站姿骨骼动作：idle, walk, run, left, right, both, purr, load, stretch；卧睡使用单独的骨架。
+- 托盘切换头饰、颈饰、两套换装、尺寸及原始逐帧模式。
+- 尚未完成的动作沿用旧逐帧素材（无配饰），有配饰时显示分层待机。并非所有动画已精修。
+- 不执行角色包脚本，不读取键入内容，不上传屏幕或用户数据。
 
-- Windows 透明、不抢焦点、点击穿透的桌面宿主；默认 96px，托盘可切换 64/96/128px、2D/3D、显示和隐藏。
-- 50 骨骼关节，7 个动画（idle / walk / run / sit / sleep / left / right）和一个独立趴卧保持姿态 lie。
-- 另外 8 个尚未完成的 3D 动作使用已存在的 2D 资源，不以待机假装完成。
-- 站姿、坐姿、卧姿之间目前明确切换；自然过渡、走跑打磨还需要继续验收。
-- 不读取键盘、不记录鼠标输入、不读取屏幕、不上传数据。
-
-### 从源码构建
+## 构建
 
 需要 Node.js 22+、Rust stable 和 [Tauri 系统依赖](https://v2.tauri.app/start/prerequisites/)。
 
     cd apps/desktop
     npm ci
-    npm run check-model
+    npm run check-rig
+    npm run export-rig
     npm run build
     cargo build --manifest-path src-tauri/Cargo.toml --locked --features custom-protocol
 
-Windows 推荐 MSVC。运行生成的 mochi-desktop.exe，托盘可以退出。隐藏启动测试使用 --smoke 验证实际 WebGL 像素。更多细节见 [实时桌面开发文档](docs/realtime-desktop.md)。
+Windows 推荐 MSVC。运行 mochi-desktop.exe；用 --smoke 验证内嵌渲染器实际绘制。
 
-### 跨平台状态
+[分层骨骼开发与验证说明](docs/layered-desktop.md) · [实际渲染截图](docs/evidence/layered-r01d-runtime.jpg) · [开源与商用内容边界](docs/open-source-boundary.md)
 
-Windows x64 开发构建和隐藏初始化/实际像素检查已运行通过。Windows 真人鼠标交互、macOS 和 Linux 图形桌面仍需实机验收。macOS/Linux 的编译 CI 为手动触发，不会因文档提交自动启动。Linux 当前仅尝试 X11，全局 Wayland 输入不受支持。
+## 当前验收范围
 
-## Windows 2D 兼容参考版
+R01d 的 Windows x64 编译、原生绘制自检、23 项浏览器实际画面测试均已通过。尚未完成用户桌面交互、美术验收以及本次版本的 macOS/Linux 图形验收。macOS/Linux 手动编译工作流不在普通提交时自动执行；Linux 尚不支持全局 Wayland 输入。
 
-支持桌面透明点击穿透、两套示例角色、16 个动作和 8 方向规则。保留独立参考构建：
+## 历史方案
 
-    powershell -File .\build.ps1
+原始 Windows 2D 参考：powershell -File .\build.ps1，资源契约见 [character-pack-v1](docs/character-pack-v1.md)。R06 3D GLB 和 Blender 源文件及实验代码保留用于研究，不再是默认渲染方案。见 [R06 记录](docs/realtime-desktop.md)。
 
-双击 Mochi.exe，托盘退出。自定义 PNG 角色包参考 [角色包契约](docs/character-pack-v1.md)。
-
-## 测试和资产
-
-    cargo test --manifest-path crates/mochi-core/Cargo.toml --locked
-
-Rust 规则内核 5 项测试通过。初始 Windows 2D 版本已通过 360 项断言、160 张 PNG 解码、4096 次资源选择。初版 3D 不声称已完成全部动作、游戏、双人社交或商业化。
-
-代码 MIT，示例资产见 [ASSETS-LICENSE.md](ASSETS-LICENSE.md)。R06 可编辑 Blender 源文件存放在 art/3d，运行资产在 apps/desktop/public/models。
+代码及文档 MIT；自有示例素材按 [素材许可](ASSETS-LICENSE.md) 提供。
