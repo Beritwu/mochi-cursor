@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_FILE_NOT_FOUND, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
@@ -12,7 +12,7 @@ use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
@@ -32,32 +32,40 @@ use windows::Win32::System::Threading::{
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
 };
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
 };
 use windows::Win32::UI::Shell::{
-    SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+    SHQueryUserNotificationState, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, FindWindowW, GetAncestor, GetClassNameW, GetCursorInfo,
-    GetCursorPos, GetForegroundWindow, GetMessageW, GetWindow, GetWindowLongW, GetWindowRect,
-    IsIconic, IsWindowVisible, LoadCursorW, PostThreadMessageW, SetWindowLongW, SetWindowPos,
-    SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, WindowFromPoint, CURSORINFO,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW,
+    GetAncestor, GetClassNameW, GetCursorInfo, GetCursorPos, GetForegroundWindow, GetMessageW,
+    GetWindow, GetWindowLongW, GetWindowRect, IsIconic, IsWindowVisible, LoadCursorW,
+    PostThreadMessageW, RegisterClassW, SetWindowLongW, SetWindowPos, SetWindowsHookExW,
+    ShowWindow, UnhookWindowsHookEx, UnregisterClassW, WindowFromPoint, CURSORINFO,
     CURSOR_SHOWING, EVENT_SYSTEM_DRAGDROPEND, EVENT_SYSTEM_DRAGDROPSTART,
     EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, GA_ROOT, GWL_EXSTYLE, GWL_STYLE,
     GW_OWNER, HHOOK, HWND_TOPMOST, IDC_APPSTARTING, IDC_IBEAM, IDC_WAIT, MSG, MSLLHOOKSTRUCT,
     SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SW_SHOWNOACTIVATE, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WM_APP, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+    SW_SHOWNOACTIVATE, WH_MOUSE_LL, WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WM_APP, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSW, WS_CAPTION, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED,
 };
 
 const MAX_QUEUED_EVENTS: usize = 256;
 const VOLUME_POLL_INTERVAL: Duration = Duration::from_millis(120);
 const STATUS_POLL_INTERVAL: Duration = Duration::from_millis(120);
+const STATUS_IDLE_POLL_INTERVAL: Duration = Duration::from_millis(320);
 const VOLUME_ENDPOINT_REFRESH_INTERVAL: Duration = Duration::from_secs(3);
 const WM_REHOOK: u32 = WM_APP + 1;
+const WM_POWERBROADCAST: u32 = 0x0218;
+const WM_DISPLAYCHANGE: u32 = 0x007E;
+const PBT_APMRESUMESUSPEND: usize = 0x0007;
+const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
+const POWER_HELPER_CLASS: &str = "PopurrsPowerHelper";
 const TIMER_ACCESS_FLAGS: u32 = 0x0010_0002; // SYNCHRONIZE | TIMER_MODIFY_STATE
 
 static LAST_MOUSE_TICK: AtomicU32 = AtomicU32::new(0);
@@ -70,6 +78,9 @@ struct HookState {
     last_fg_hwnd: AtomicIsize,
     self_hwnd: AtomicIsize,
     toy_hwnd: AtomicIsize,
+    audio_refresh_needed: AtomicBool,
+    display_changed: AtomicBool,
+    hook_tid: AtomicU32,
     events: Mutex<VecDeque<InputEvent>>,
 }
 
@@ -85,6 +96,9 @@ impl HookState {
             last_fg_hwnd: AtomicIsize::new(0),
             self_hwnd: AtomicIsize::new(self_hwnd),
             toy_hwnd: AtomicIsize::new(0),
+            audio_refresh_needed: AtomicBool::new(false),
+            display_changed: AtomicBool::new(false),
+            hook_tid: AtomicU32::new(0),
             events: Mutex::new(VecDeque::with_capacity(32)),
         }
     }
@@ -303,16 +317,95 @@ fn is_loading_cursor(wait_cursor: isize, busy_cursor: isize) -> bool {
     }
 }
 
+unsafe extern "system" fn power_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_POWERBROADCAST
+            if wparam.0 == PBT_APMRESUMEAUTOMATIC || wparam.0 == PBT_APMRESUMESUSPEND =>
+        {
+            with_active_state_nonblocking(|state| {
+                state.audio_refresh_needed.store(true, Ordering::Relaxed);
+                state.display_changed.store(true, Ordering::Relaxed);
+                let tid = state.hook_tid.load(Ordering::Acquire);
+                if tid != 0 {
+                    let _ = PostThreadMessageW(tid, WM_REHOOK, WPARAM(0), LPARAM(0));
+                }
+            });
+        }
+        WM_DISPLAYCHANGE => {
+            with_active_state_nonblocking(|state| {
+                state.display_changed.store(true, Ordering::Relaxed);
+            });
+        }
+        _ => {}
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+#[cfg(test)]
+pub fn scale_px_for_dpi(logical_px: i32, dpi_scale: f64) -> i32 {
+    let s = if dpi_scale.is_finite() {
+        dpi_scale.clamp(0.75, 4.0)
+    } else {
+        1.0
+    };
+    ((logical_px as f64) * s).round().max(1.0) as i32
+}
+
+pub fn is_rect_covering_monitor_fullscreen(
+    win: [i32; 4],
+    mon: [i32; 4],
+    work: [i32; 4],
+    has_caption: bool,
+) -> bool {
+    let covers_mon =
+        win[0] <= mon[0] && win[1] <= mon[1] && win[2] >= mon[2] && win[3] >= mon[3];
+    if !covers_mon {
+        return false;
+    }
+    let work_smaller_than_mon =
+        work[0] > mon[0] || work[1] > mon[1] || work[2] < mon[2] || work[3] < mon[3];
+    if work_smaller_than_mon {
+        true
+    } else {
+        !has_caption
+    }
+}
+
 fn is_fullscreen_active(self_hwnd: isize, toy_hwnd: isize, cursor_x: i32, cursor_y: i32) -> bool {
     unsafe {
-        match SHQueryUserNotificationState() {
-            Ok(QUNS_RUNNING_D3D_FULL_SCREEN) | Ok(QUNS_PRESENTATION_MODE) => return true,
-            Ok(QUNS_BUSY) => {}
-            _ => return false,
+        let fg = GetForegroundWindow();
+        let cursor_mon = MonitorFromPoint(
+            POINT {
+                x: cursor_x,
+                y: cursor_y,
+            },
+            MONITOR_DEFAULTTONEAREST,
+        );
+        if cursor_mon.is_invalid() {
+            return false;
+        }
+        let same_mon = if fg.0.is_null() {
+            true
+        } else {
+            let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+            !fg_mon.is_invalid() && fg_mon == cursor_mon
+        };
+
+        if let Ok(QUNS_RUNNING_D3D_FULL_SCREEN) | Ok(QUNS_PRESENTATION_MODE) =
+            SHQueryUserNotificationState()
+        {
+            if same_mon {
+                return true;
+            }
         }
 
-        let fg = GetForegroundWindow();
         if fg.0.is_null()
+            || !same_mon
             || fg.0 as isize == self_hwnd
             || (toy_hwnd != 0 && fg.0 as isize == toy_hwnd)
             || IsIconic(fg).as_bool()
@@ -344,25 +437,22 @@ fn is_fullscreen_active(self_hwnd: isize, toy_hwnd: isize, cursor_x: i32, cursor
         if GetWindowRect(fg, &mut r).is_err() {
             return false;
         }
-        let mon = MonitorFromPoint(
-            POINT {
-                x: cursor_x,
-                y: cursor_y,
-            },
-            MONITOR_DEFAULTTONEAREST,
-        );
-        if mon.is_invalid() {
-            return false;
-        }
         let mut mi = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
-        if !GetMonitorInfoW(mon, &mut mi).as_bool() {
+        if !GetMonitorInfoW(cursor_mon, &mut mi).as_bool() {
             return false;
         }
         let m = mi.rcMonitor;
-        r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
+        let w = mi.rcWork;
+        let has_caption = (GetWindowLongW(fg, GWL_STYLE) as u32 & WS_CAPTION.0) == WS_CAPTION.0;
+        is_rect_covering_monitor_fullscreen(
+            [r.left, r.top, r.right, r.bottom],
+            [m.left, m.top, m.right, m.bottom],
+            [w.left, w.top, w.right, w.bottom],
+            has_caption,
+        )
     }
 }
 
@@ -408,13 +498,41 @@ impl PlatformMonitor {
             let ready = Arc::new((Mutex::new(false), Condvar::new()));
             let ready_bg = ready.clone();
             let tid_bg = thread_id.clone();
+            let hook_state_bg = state.clone();
 
             thread = Some(thread::spawn(move || unsafe {
-                tid_bg.store(GetCurrentThreadId(), Ordering::Release);
+                let tid = GetCurrentThreadId();
+                tid_bg.store(tid, Ordering::Release);
+                hook_state_bg.hook_tid.store(tid, Ordering::Release);
                 let hmod = GetModuleHandleW(None).ok().map(Into::into);
+                let cls_wide = to_wide_nul(POWER_HELPER_CLASS);
+                let wc = WNDCLASSW {
+                    lpfnWndProc: Some(power_wnd_proc),
+                    hInstance: hmod.unwrap_or_default(),
+                    lpszClassName: PCWSTR(cls_wide.as_ptr()),
+                    ..Default::default()
+                };
+                let _ = RegisterClassW(&wc);
+                // Top-level invisible helper window (NOT HWND_MESSAGE) receives WM_POWERBROADCAST & WM_DISPLAYCHANGE.
+                let helper_hwnd = CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    PCWSTR(cls_wide.as_ptr()),
+                    PCWSTR(cls_wide.as_ptr()),
+                    WS_OVERLAPPED,
+                    0,
+                    0,
+                    0,
+                    0,
+                    None,
+                    None,
+                    hmod,
+                    None,
+                )
+                .ok();
+
                 let mut mouse_hook: Option<HHOOK> =
                     SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), hmod, 0).ok();
-                let win_hook: HWINEVENTHOOK = SetWinEventHook(
+                let mut win_hook: HWINEVENTHOOK = SetWinEventHook(
                     EVENT_SYSTEM_MOVESIZESTART,
                     EVENT_SYSTEM_DRAGDROPEND,
                     None,
@@ -438,8 +556,20 @@ impl PlatformMonitor {
                         if let Some(h) = mouse_hook.take() {
                             let _ = UnhookWindowsHookEx(h);
                         }
+                        if !win_hook.is_invalid() {
+                            let _ = UnhookWinEvent(win_hook);
+                        }
                         mouse_hook =
                             SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), hmod, 0).ok();
+                        win_hook = SetWinEventHook(
+                            EVENT_SYSTEM_MOVESIZESTART,
+                            EVENT_SYSTEM_DRAGDROPEND,
+                            None,
+                            Some(win_event_proc),
+                            0,
+                            0,
+                            WINEVENT_OUTOFCONTEXT,
+                        );
                     } else {
                         let _ = DispatchMessageW(&msg);
                     }
@@ -451,6 +581,10 @@ impl PlatformMonitor {
                 if !win_hook.is_invalid() {
                     let _ = UnhookWinEvent(win_hook);
                 }
+                if let Some(hw) = helper_hwnd {
+                    let _ = DestroyWindow(hw);
+                }
+                let _ = UnregisterClassW(PCWSTR(cls_wide.as_ptr()), hmod);
             }));
 
             let (lock, cvar) = &*ready;
@@ -484,9 +618,30 @@ impl PlatformMonitor {
                 };
                 let mut volume_probe = VolumeProbe::new();
                 let mut last_vol_poll: Option<Instant> = None;
+                let mut last_wall = SystemTime::now();
+                let mut last_mono = Instant::now();
                 let mut cached = SystemStatus::default();
                 loop {
                     let now = Instant::now();
+                    let wall_now = SystemTime::now();
+                    let mono_dt = now.duration_since(last_mono);
+                    let wall_dt = wall_now.duration_since(last_wall).unwrap_or(Duration::ZERO);
+                    last_mono = now;
+                    last_wall = wall_now;
+                    if wall_dt > mono_dt.saturating_add(Duration::from_secs(8)) {
+                        st_state.audio_refresh_needed.store(true, Ordering::Relaxed);
+                        st_state.display_changed.store(true, Ordering::Relaxed);
+                        let tid = st_state.hook_tid.load(Ordering::Acquire);
+                        if tid != 0 {
+                            unsafe {
+                                let _ = PostThreadMessageW(tid, WM_REHOOK, WPARAM(0), LPARAM(0));
+                            }
+                        }
+                    }
+                    if st_state.audio_refresh_needed.swap(false, Ordering::Relaxed) {
+                        volume_probe.clear_interfaces();
+                        last_vol_poll = None;
+                    }
                     if last_vol_poll
                         .is_none_or(|prev| now.duration_since(prev) >= VOLUME_POLL_INTERVAL)
                     {
@@ -507,12 +662,21 @@ impl PlatformMonitor {
                     if let Ok(mut guard) = st_shared.lock() {
                         *guard = cached;
                     }
+                    let wait_dur = {
+                        let now_tick = unsafe { GetTickCount() };
+                        let mouse_tick = LAST_MOUSE_TICK.load(Ordering::Relaxed);
+                        if now_tick.wrapping_sub(mouse_tick) > 5000 && !cached.loading_cursor {
+                            STATUS_IDLE_POLL_INTERVAL
+                        } else {
+                            STATUS_POLL_INTERVAL
+                        }
+                    };
                     let (lock, cvar) = &*st_stop;
                     if let Ok(stop) = lock.lock() {
                         if *stop {
                             break;
                         }
-                        let res = cvar.wait_timeout(stop, STATUS_POLL_INTERVAL);
+                        let res = cvar.wait_timeout(stop, wait_dur);
                         if let Ok((g, _)) = res {
                             if *g {
                                 break;
@@ -597,6 +761,46 @@ impl PlatformMonitor {
             let w = mi.rcWork;
             Some(([m.left, m.top, m.right, m.bottom], [w.left, w.top, w.right, w.bottom]))
         }
+    }
+
+    pub fn monitor_dpi_scale(&self, x: i32, y: i32) -> f64 {
+        unsafe {
+            let mon = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+            if mon.is_invalid() {
+                return 1.0;
+            }
+            let mut dpi_x: u32 = 96;
+            let mut dpi_y: u32 = 96;
+            if GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok()
+                && dpi_x >= 48
+            {
+                (dpi_x as f64 / 96.0).clamp(0.75, 4.0)
+            } else {
+                1.0
+            }
+        }
+    }
+
+    pub fn resize_hwnd_physical(&self, raw: isize, w: i32, h: i32) -> bool {
+        if raw == 0 || w <= 0 || h <= 0 {
+            return false;
+        }
+        unsafe {
+            SetWindowPos(
+                HWND(raw as *mut _),
+                None,
+                0,
+                0,
+                w,
+                h,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            )
+            .is_ok()
+        }
+    }
+
+    pub fn take_display_changed(&self) -> bool {
+        self.state.display_changed.swap(false, Ordering::Relaxed)
     }
 
     pub fn set_toy_hwnd(&self, hwnd: isize) {
@@ -1107,7 +1311,10 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_file_surface, is_ignored_perch_class};
+    use super::{
+        classify_file_surface, is_ignored_perch_class, is_rect_covering_monitor_fullscreen,
+        scale_px_for_dpi,
+    };
 
     #[test]
     fn ignored_perch_class_filters_shell_and_transient_windows() {
@@ -1132,5 +1339,24 @@ mod tests {
         assert!(!classify_file_surface("CabinetWClass", "DirectUIHWND", true));
         assert!(!classify_file_surface("Chrome_WidgetWin_1", "Chrome_RenderWidgetHostHWND", false));
         assert!(!classify_file_surface("Chrome_WidgetWin_1", "Chrome_RenderWidgetHostHWND", true));
+    }
+
+    #[test]
+    fn fullscreen_rect_distinguishes_maximized_and_borderless() {
+        let mon = [0, 0, 1920, 1080];
+        let work = [0, 0, 1920, 1032];
+        assert!(is_rect_covering_monitor_fullscreen(mon, mon, work, true));
+        assert!(!is_rect_covering_monitor_fullscreen(work, mon, work, true));
+        assert!(is_rect_covering_monitor_fullscreen(mon, mon, mon, false));
+        assert!(!is_rect_covering_monitor_fullscreen(mon, mon, mon, true));
+    }
+
+    #[test]
+    fn scale_px_for_dpi_clamps_and_rounds() {
+        assert_eq!(scale_px_for_dpi(128, 1.0), 128);
+        assert_eq!(scale_px_for_dpi(128, 1.25), 160);
+        assert_eq!(scale_px_for_dpi(128, 1.5), 192);
+        assert_eq!(scale_px_for_dpi(128, 2.0), 256);
+        assert_eq!(scale_px_for_dpi(84, f64::NAN), 84);
     }
 }

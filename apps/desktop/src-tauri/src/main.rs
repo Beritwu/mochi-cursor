@@ -678,6 +678,8 @@ fn main() {
                 let mut prev_visible = false;
                 let mut last_z_guard = Instant::now();
                 let mut last_emit = Instant::now();
+                let mut last_dpi_scale: f64 = monitor.monitor_dpi_scale(init_cursor.0, init_cursor.1);
+                let mut last_logical_size: u16 = 0;
                 let mut preview_until: u64 = 0;
 
                 loop {
@@ -961,6 +963,26 @@ fn main() {
                     let selection_ghost =
                         !cursor_in_panel && !toy_active_now && (in_app_select_or_hold || grace_ghost);
 
+                    let display_changed = monitor.take_display_changed();
+                    let cur_dpi = monitor.monitor_dpi_scale(live_cursor.0, live_cursor.1);
+                    if display_changed || (cur_dpi - last_dpi_scale).abs() > 0.01 || last_logical_size != s.size {
+                        last_dpi_scale = cur_dpi;
+                        last_logical_size = s.size;
+                        last_win_pos = None;
+                        focus_last_pos = None;
+                        let phys_pet = ((s.size as f64) * cur_dpi).round().max(32.0) as i32;
+                        if !monitor.resize_hwnd_physical(self_hwnd, phys_pet, phys_pet) {
+                            let _ = win.set_size(LogicalSize::new(s.size as f64, s.size as f64));
+                        }
+                        if toy_hwnd != 0 {
+                            let phys_toy = ((TOY_WIN_PX as f64) * cur_dpi).round().max(32.0) as i32;
+                            let _ = monitor.resize_hwnd_physical(toy_hwnd, phys_toy, phys_toy);
+                        }
+                        if display_changed && shown {
+                            monitor.ensure_overlay_visible(true);
+                        }
+                    }
+
                     let (w, h) = monitor
                         .window_size()
                         .unwrap_or_else(|| {
@@ -970,6 +992,7 @@ fn main() {
                             (sz.width as i32, sz.height as i32)
                         });
                     let canvas_px = w.min(h).max(1) as f64;
+                    let park_margin = ((PARK_MARGIN_PX as f64) * cur_dpi).round() as i32;
                     let out = follower.step(
                         dt,
                         PointerInput {
@@ -1052,18 +1075,23 @@ fn main() {
                                     if let Some((mon_r, _work_r)) =
                                         monitor.monitor_bounds((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)
                                     {
-                                        let anchor_x = (r[2] - w - 150)
-                                            .clamp(r[0] + 24, (r[2] - w - 24).max(r[0] + 24))
+                                        let margin_side = (24.0 * cur_dpi).round() as i32;
+                                        let margin_right = (150.0 * cur_dpi).round() as i32;
+                                        let margin_top_fs = (180.0 * cur_dpi).round() as i32;
+                                        let min_w = (80.0 * cur_dpi).round() as i32;
+                                        let probe_y = (10.0 * cur_dpi).round() as i32;
+                                        let anchor_x = (r[2] - w - margin_right)
+                                            .clamp(r[0] + margin_side, (r[2] - w - margin_side).max(r[0] + margin_side))
                                             .clamp(mon_r[0], (mon_r[2] - w).max(mon_r[0]));
                                         let has_headroom = !zoomed
                                             && !fullscreen
                                             && r[1] - mon_r[1] >= (h as f32 * 0.48) as i32
-                                            && (r[2] - r[0]) >= w + 80;
+                                            && (r[2] - r[0]) >= w + min_w;
                                         let unobstructed = has_headroom
                                             && monitor.is_hwnd_at_point(
                                                 fh,
                                                 anchor_x + w / 2,
-                                                r[1] + 10,
+                                                r[1] + probe_y,
                                             );
                                         if unobstructed {
                                             (fh, (anchor_x, r[1] - (h as f32 * 0.76).round() as i32))
@@ -1072,7 +1100,7 @@ fn main() {
                                             (
                                                 0,
                                                 (
-                                                    (mon_r[2] - w - 180).clamp(mon_r[0], (mon_r[2] - w).max(mon_r[0])),
+                                                    (mon_r[2] - w - margin_top_fs).clamp(mon_r[0], (mon_r[2] - w).max(mon_r[0])),
                                                     mon_r[1] - (h as f32 * 0.24).round() as i32,
                                                 ),
                                             )
@@ -1083,10 +1111,11 @@ fn main() {
                                 } else if let Some((mon_r, _work_r)) =
                                     monitor.monitor_bounds(live_cursor.0, live_cursor.1)
                                 {
+                                    let margin_top_fs = (180.0 * cur_dpi).round() as i32;
                                     (
                                         0,
                                         (
-                                            (mon_r[2] - w - 180).clamp(mon_r[0], (mon_r[2] - w).max(mon_r[0])),
+                                            (mon_r[2] - w - margin_top_fs).clamp(mon_r[0], (mon_r[2] - w).max(mon_r[0])),
                                             mon_r[1] - (h as f32 * 0.24).round() as i32,
                                         ),
                                     )
@@ -1134,13 +1163,14 @@ fn main() {
                                         .clamp(mon_r[0], (mon_r[2] - w).max(mon_r[0]));
                                     let has_headroom =
                                         pr[1] - mon_r[1] >= (h as f32 * 0.45) as i32;
+                                    let probe_y = (10.0 * cur_dpi).round() as i32;
                                     let top_clear = has_headroom
-                                        && monitor.is_hwnd_at_point(phwnd, anchor_x, pr[1] + 10);
+                                        && monitor.is_hwnd_at_point(phwnd, anchor_x, pr[1] + probe_y);
                                     if top_clear {
                                         px = clamped_x;
                                         py = pr[1] - (h as f32 * 0.74).round() as i32;
                                     } else {
-                                        px = work_r[2] - w - PARK_MARGIN_PX;
+                                        px = work_r[2] - w - park_margin;
                                         py = work_r[3] - (h as f32 * 0.76).round() as i32;
                                     }
                                     follower.set_anchor_pos((px + w / 2) as f64, (py + h / 2) as f64);
@@ -1153,8 +1183,8 @@ fn main() {
                             focus_last_pos = None;
                             focus_candidate_since = None;
                             if s.park {
-                                px = work_r[2] - w - PARK_MARGIN_PX;
-                                py = work_r[3] - h - PARK_MARGIN_PX;
+                                px = work_r[2] - w - park_margin;
+                                py = work_r[3] - h - park_margin;
                             } else {
                                 px = px.clamp(mon_r[0], (mon_r[2] - w).max(mon_r[0]));
                                 py = py.clamp(mon_r[1], (mon_r[3] - h).max(mon_r[1]));
@@ -1166,8 +1196,8 @@ fn main() {
                             focus_candidate_since = None;
                             if s.park {
                                 let wa = mon.work_area();
-                                px = wa.position.x + wa.size.width as i32 - w - PARK_MARGIN_PX;
-                                py = wa.position.y + wa.size.height as i32 - h - PARK_MARGIN_PX;
+                                px = wa.position.x + wa.size.width as i32 - w - park_margin;
+                                py = wa.position.y + wa.size.height as i32 - h - park_margin;
                             } else {
                                 let top = mon.position();
                                 let sz = mon.size();
@@ -1276,7 +1306,13 @@ fn main() {
                     let cursor_dx = ((live_cursor.0 as f32 - cur_cx) / (w.max(1) as f32 * 0.5)).clamp(-1.4, 1.4);
                     let cursor_dy = ((live_cursor.1 as f32 - cur_cy) / (h.max(1) as f32 * 0.5)).clamp(-1.4, 1.4);
                     let laser_on = false;
-                    let stationary = matches!(out.action, Action::Idle | Action::Sit);
+                    let gaze_moving = (out.eye_look_x - prev_eye_x).abs() >= 0.012
+                        || (out.eye_look_y - prev_eye_y).abs() >= 0.012
+                        || (out.head_yaw - prev_head_yaw).abs() >= 0.012;
+                    let stationary = matches!(
+                        out.action,
+                        Action::Idle | Action::Sit | Action::Lie | Action::Sleep
+                    ) && !gaze_moving;
                     let active_toy_str = active_toy.as_str().to_string();
                     let settings_changed = prev_settings.as_ref() != Some(&s);
                     let state_changed = settings_changed
@@ -1289,13 +1325,11 @@ fn main() {
                         || (opacity - prev_opacity).abs() > 0.01
                         || (out.gait - prev_gait).abs() >= 0.05
                         || (out.heading - prev_heading).abs() >= 0.012
-                        || (out.head_yaw - prev_head_yaw).abs() >= 0.012
-                        || (out.eye_look_x - prev_eye_x).abs() >= 0.012
-                        || (out.eye_look_y - prev_eye_y).abs() >= 0.012
+                        || gaze_moving
                         || (laser_on
                             && ((cursor_dx - prev_cursor_dx).abs() >= 0.03
                                 || (cursor_dy - prev_cursor_dy).abs() >= 0.03))
-                        || (out.phase - prev_phase).abs() >= if stationary { 0.02 } else { 0.004 }
+                        || (out.phase - prev_phase).abs() >= if stationary { 0.025 } else { 0.004 }
                         || out.phase < prev_phase;
 
                     let urgent_emit = settings_changed
@@ -1361,7 +1395,20 @@ fn main() {
                         );
                     }
 
-                    monitor.sleep_frame(FRAME_INTERVAL_MS as u32);
+                    let sleep_ms = if !should_show && !smoke {
+                        120
+                    } else if stationary
+                        && !toy_active_now
+                        && !in_preview
+                        && !left_held
+                        && !right_held
+                        && !state_changed
+                    {
+                        32
+                    } else {
+                        FRAME_INTERVAL_MS as u32
+                    };
+                    monitor.sleep_frame(sleep_ms);
                 }
             });
 

@@ -27,7 +27,17 @@ mod windows;
 #[cfg(windows)]
 pub use windows::{get_autostart, set_autostart, PlatformMonitor};
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::{get_autostart, set_autostart, PlatformMonitor};
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{get_autostart, set_autostart, PlatformMonitor};
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 mod fallback;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use fallback::{get_autostart, set_autostart, PlatformMonitor};
