@@ -107,6 +107,7 @@ uniform float uMouthOpen;
 uniform float uShowSpinner;
 uniform int uCurledBall;
 uniform float uBallSpin;
+uniform int uPeekMode;
 uniform int uHat;           // 0=none, 1=beret, 2=glasses
 uniform int uNeck;          // 0=none, 1=bowtie, 2=scarf
 
@@ -253,17 +254,19 @@ Hit mapScene(vec3 wp) {
     sdRoundCone(p, uLegBR[1], uLegBR[2], uLegRadii.w * 0.90, uLegRadii.w * 0.98),
     0.03
   );
-  float dLegs = min(min(dFL, dFR), min(dBL, dBR));
+  float dLegs = uPeekMode == 1 ? min(dFL, dFR) : min(min(dFL, dFR), min(dBL, dBR));
   h.minLegZ = p.z - min(min(uLegFL[2].z, uLegFR[2].z), min(uLegBL[2].z, uLegBR[2].z));
 
   // Smooth 8-segment Catmull-Rom spline tail (min avoids sausage joint bulges)
   float dTail = 10.0;
-  for (int i = min(uZero, 0); i < 8; i++) {
-    float t0 = float(i) / 8.0;
-    float t1 = float(i + 1) / 8.0;
-    float r0 = mix(0.049, 0.036, pow(t0, 0.85));
-    float r1 = mix(0.049, 0.036, pow(t1, 0.85));
-    dTail = min(dTail, sdRoundCone(p, uTail[i], uTail[i + 1], r0, r1));
+  if (uPeekMode == 0) {
+    for (int i = min(uZero, 0); i < 8; i++) {
+      float t0 = float(i) / 8.0;
+      float t1 = float(i + 1) / 8.0;
+      float r0 = mix(0.049, 0.036, pow(t0, 0.85));
+      float r1 = mix(0.049, 0.036, pow(t1, 0.85));
+      dTail = min(dTail, sdRoundCone(p, uTail[i], uTail[i + 1], r0, r1));
+    }
   }
 
   // Head + plump 3D conical-rounded ears
@@ -287,9 +290,17 @@ Hit mapScene(vec3 wp) {
   float dEars = min(earL, earR);
   float dHeadFull = smin(dHead, dEars, 0.036);
 
-  float dCat = smin(dBody, dLegs, 0.036);
-  dCat = smin(dCat, dTail, 0.036);
-  dCat = smin(dCat, dHeadFull, 0.042);
+  float dCat;
+  if (uPeekMode == 1) {
+    // Clip lower body cleanly along the window ledge plane so only head, ears & front paws peek over.
+    dBody = max(dBody, -(p.z - 0.02));
+    dCat = smin(dBody, dLegs, 0.030);
+    dCat = smin(dCat, dHeadFull, 0.038);
+  } else {
+    dCat = smin(dBody, dLegs, 0.036);
+    dCat = smin(dCat, dTail, 0.036);
+    dCat = smin(dCat, dHeadFull, 0.042);
+  }
 
   h.d = dCat;
   h.dBody = dBody;
@@ -590,7 +601,7 @@ void main() {
   vec3 outCol = vec3(0.0);
   float outA = 0.0;
 
-  if (rd.z < -0.01) {
+  if (uPeekMode == 0 && rd.z < -0.01) {
     float tz = -ro.z / rd.z;
     if (tz > 0.0) {
       vec3 gp = ro + rd * tz;
@@ -769,6 +780,7 @@ export class SdfCat {
         showSpinner: u('uShowSpinner'),
         curledBall: u('uCurledBall'),
         ballSpin: u('uBallSpin'),
+        peekMode: u('uPeekMode'),
         hat: u('uHat'),
         neck: u('uNeck'),
         rump: u('uRump'),
@@ -853,6 +865,7 @@ export class SdfCat {
     let showSpinner = 0.0;
     let curledBall = 0;
     let ballSpin = 0.0;
+    let peekMode = 0;
     let shadowInfo = [0.56, 0.38];
 
     const legs = {
@@ -1122,11 +1135,27 @@ export class SdfCat {
         [-0.31, 0.30, 0.68 + arch * 0.08],
         [-0.20, 0.32, 0.75 + arch * 0.08],
       ];
+    } else if (action === 'peek') {
+      peekMode = 1;
+      rump = [-0.15, 0.0, -0.02];
+      mid = [-0.10, 0.0, 0.02];
+      chest = [-0.04, 0.0, 0.06];
+      radii = [0.135, 0.145, 0.155];
+      head = [0.04, 0.0, 0.23 + Math.sin(p) * 0.012];
+      headPitch = 0.05 + Math.sin(p) * 0.03;
+      headRoll = Math.sin(p) * 0.08;
+      if (phase > 0.78 && phase < 0.85) eyeMode = 1;
+      legs.fl = [[0.02, -0.14, 0.04], [0.13, -0.16, 0.045], [0.22, -0.155, 0.038]];
+      legs.fr = [[0.02,  0.14, 0.04], [0.13,  0.16, 0.045], [0.22,  0.155, 0.038]];
+      legRadii[0] = 0.058;
+      legRadii[1] = 0.058;
+      legRadii[2] = 0.001;
+      legRadii[3] = 0.001;
     }
 
     return {
       rump, mid, chest, radii, head, headPitch, headRoll, earFold,
-      eyeMode, mouthOpen, showSpinner, curledBall, ballSpin, shadowInfo,
+      eyeMode, mouthOpen, showSpinner, curledBall, ballSpin, peekMode, shadowInfo,
       legs, legRadii, tail,
     };
   }
@@ -1291,6 +1320,7 @@ export class SdfCat {
       showSpinner: p.showSpinner,
       curledBall: p.curledBall,
       ballSpin: p.ballSpin,
+      peekMode: p.peekMode,
       shadowInfo: [...p.shadowInfo],
       legs: {
         fl: p.legs.fl.map((j) => [...j]),
@@ -1311,7 +1341,8 @@ export class SdfCat {
     if (
       state.fixed ||
       !this.currentPose ||
-      this.currentPose.curledBall !== target.curledBall
+      this.currentPose.curledBall !== target.curledBall ||
+      this.currentPose.peekMode !== target.peekMode
     ) {
       this.currentPose = this.clonePose(target);
       return this.currentPose;
@@ -1348,6 +1379,7 @@ export class SdfCat {
     cur.showSpinner = target.showSpinner;
     cur.curledBall = target.curledBall;
     cur.ballSpin = target.ballSpin;
+    cur.peekMode = target.peekMode;
     return cur;
   }
 
@@ -1378,6 +1410,7 @@ export class SdfCat {
     gl.uniform1f(u.showSpinner, pose.showSpinner);
     gl.uniform1i(u.curledBall, pose.curledBall);
     gl.uniform1f(u.ballSpin, pose.ballSpin);
+    gl.uniform1i(u.peekMode, pose.peekMode);
     gl.uniform1i(u.hat, hat);
     gl.uniform1i(u.neck, neck);
 

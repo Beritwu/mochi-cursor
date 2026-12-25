@@ -1,12 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Mochi Cursor",
+  "productName": "Popurrs",
   "version": "0.1.0",
-  "identifier": "dev.beritwu.mochi.cursor",
+  "identifier": "dev.beritwu.popurrs",
   "build": {"beforeBuildCommand":"npm run build","beforeDevCommand":"npm run dev","devUrl":"http://127.0.0.1:5173","frontendDist":"../dist"},
   "app": {
     "macOSPrivateApi": true,
-    "windows": [{"label":"pet","title":"Mochi","width":128,"height":128,"transparent":true,"decorations":false,"visible":false,"focus":false,"resizable":false,"alwaysOnTop":true,"skipTaskbar":true,"shadow":false}],
+    "windows": [{"label":"pet","title":"Popurrs","width":128,"height":128,"transparent":true,"decorations":false,"visible":false,"focus":false,"resizable":false,"alwaysOnTop":true,"skipTaskbar":true,"shadow":false}],
     "security": {"csp":"default-src 'self'; img-src 'self' asset: http://asset.localhost data: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost"}
   },
   "bundle": {"active":false,"icon":["icons/icon.png","icons/icon.ico"]}

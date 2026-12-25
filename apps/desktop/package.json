@@ -1,19 +1,13 @@
 {
-  "name": "mochi-desktop",
+  "name": "popurrs-desktop",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "prepare-assets": "node scripts/prepare-assets.mjs",
-    "build": "npm run prepare-assets && vite build",
-    "dev": "npm run prepare-assets && vite --host 127.0.0.1",
-    "check-rig": "node scripts/check-rig.mjs",
-    "export-rig": "node scripts/export-rig.mjs"
+    "build": "vite build",
+    "dev": "vite --host 127.0.0.1"
   },
   "dependencies": {
-    "@openbone/core": "0.5.0",
-    "@openbone/render-canvas": "0.5.0",
-    "@openbone/runtime": "0.5.0",
     "@tauri-apps/api": "^2.13.0"
   },
   "devDependencies": {

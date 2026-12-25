@@ -4,6 +4,14 @@ pub enum InputEvent {
     ButtonUp(u8),
     Wheel(i32),
     WindowDrag(bool),
+    OleDrag(bool),
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PointerContext {
+    pub ibeam_cursor: bool,
+    pub file_surface: bool,
+    pub shell_drag_active: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -17,9 +25,9 @@ pub struct SystemStatus {
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::PlatformMonitor;
+pub use windows::{get_autostart, set_autostart, PlatformMonitor};
 
 #[cfg(not(windows))]
 mod fallback;
 #[cfg(not(windows))]
-pub use fallback::PlatformMonitor;
+pub use fallback::{get_autostart, set_autostart, PlatformMonitor};

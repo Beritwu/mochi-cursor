@@ -1,19 +1,31 @@
-use super::{InputEvent, SystemStatus};
+use super::{InputEvent, PointerContext, SystemStatus};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_FILE_NOT_FOUND, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
+use windows::Win32::Graphics::Dwm::{
+    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-use windows::Win32::Media::Audio::{eMultimedia, eRender, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator};
+use windows::Win32::Media::Audio::{
+    eConsole, eMultimedia, eRender, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
+};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW, RegSetValueExW, HKEY,
+    HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
+};
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::{
     CreateWaitableTimerExW, GetCurrentThreadId, SetWaitableTimer, WaitForSingleObject,
@@ -27,21 +39,24 @@ use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetClassNameW, GetCursorInfo, GetCursorPos,
-    GetForegroundWindow, GetMessageW, GetWindowLongW, GetWindowRect, IsIconic, IsWindowVisible,
-    LoadCursorW, PostThreadMessageW, SetWindowLongW, SetWindowPos, SetWindowsHookExW, ShowWindow,
-    UnhookWindowsHookEx, CURSORINFO, CURSOR_SHOWING, EVENT_SYSTEM_MOVESIZEEND,
-    EVENT_SYSTEM_MOVESIZESTART, GWL_EXSTYLE, GWL_STYLE, HHOOK, HWND_TOPMOST, IDC_APPSTARTING,
-    IDC_WAIT, MSG, MSLLHOOKSTRUCT, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WM_APP,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WS_EX_TOPMOST, WS_MAXIMIZEBOX,
-    WS_MINIMIZEBOX,
+    CallNextHookEx, DispatchMessageW, FindWindowW, GetAncestor, GetClassNameW, GetCursorInfo,
+    GetCursorPos, GetForegroundWindow, GetMessageW, GetWindow, GetWindowLongW, GetWindowRect,
+    IsIconic, IsWindowVisible, LoadCursorW, PostThreadMessageW, SetWindowLongW, SetWindowPos,
+    SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, WindowFromPoint, CURSORINFO,
+    CURSOR_SHOWING, EVENT_SYSTEM_DRAGDROPEND, EVENT_SYSTEM_DRAGDROPSTART,
+    EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, GA_ROOT, GWL_EXSTYLE, GWL_STYLE,
+    GW_OWNER, HHOOK, HWND_TOPMOST, IDC_APPSTARTING, IDC_IBEAM, IDC_WAIT, MSG, MSLLHOOKSTRUCT,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SW_SHOWNOACTIVATE, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WM_APP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
 };
 
 const MAX_QUEUED_EVENTS: usize = 256;
-const VOLUME_POLL_INTERVAL: Duration = Duration::from_millis(400);
-const STATUS_POLL_INTERVAL: Duration = Duration::from_millis(200);
+const VOLUME_POLL_INTERVAL: Duration = Duration::from_millis(120);
+const STATUS_POLL_INTERVAL: Duration = Duration::from_millis(120);
+const VOLUME_ENDPOINT_REFRESH_INTERVAL: Duration = Duration::from_secs(3);
 const WM_REHOOK: u32 = WM_APP + 1;
 const TIMER_ACCESS_FLAGS: u32 = 0x0010_0002; // SYNCHRONIZE | TIMER_MODIFY_STATE
 
@@ -136,6 +151,10 @@ unsafe extern "system" fn win_event_proc(
             state.try_push_event(InputEvent::WindowDrag(true));
         } else if event == EVENT_SYSTEM_MOVESIZEEND {
             state.try_push_event(InputEvent::WindowDrag(false));
+        } else if event == EVENT_SYSTEM_DRAGDROPSTART {
+            state.try_push_event(InputEvent::OleDrag(true));
+        } else if event == EVENT_SYSTEM_DRAGDROPEND {
+            state.try_push_event(InputEvent::OleDrag(false));
         }
     });
 }
@@ -146,6 +165,7 @@ struct VolumeProbe {
     enumerator: Option<IMMDeviceEnumerator>,
     device: Option<IMMDevice>,
     endpoint: Option<IAudioEndpointVolume>,
+    last_refresh: Option<Instant>,
 }
 
 impl VolumeProbe {
@@ -155,6 +175,7 @@ impl VolumeProbe {
             enumerator: None,
             device: None,
             endpoint: None,
+            last_refresh: None,
         }
     }
 
@@ -162,6 +183,7 @@ impl VolumeProbe {
         self.endpoint = None;
         self.device = None;
         self.enumerator = None;
+        self.last_refresh = None;
     }
 
     fn read(&mut self) -> Option<f32> {
@@ -172,7 +194,13 @@ impl VolumeProbe {
                     self.com_initialized = true;
                 }
             }
-            if self.endpoint.is_none() {
+            let needs_refresh = self.endpoint.is_none()
+                || self
+                    .last_refresh
+                    .is_none_or(|prev| prev.elapsed() >= VOLUME_ENDPOINT_REFRESH_INTERVAL);
+            if needs_refresh {
+                self.endpoint = None;
+                self.device = None;
                 let enumerator: IMMDeviceEnumerator =
                     match CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) {
                         Ok(v) => v,
@@ -181,7 +209,10 @@ impl VolumeProbe {
                             return None;
                         }
                     };
-                let device = match enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) {
+                let device = match enumerator
+                    .GetDefaultAudioEndpoint(eRender, eConsole)
+                    .or_else(|_| enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia))
+                {
                     Ok(v) => v,
                     Err(_) => {
                         self.clear_interfaces();
@@ -198,8 +229,14 @@ impl VolumeProbe {
                 self.enumerator = Some(enumerator);
                 self.device = Some(device);
                 self.endpoint = Some(endpoint);
+                self.last_refresh = Some(Instant::now());
             }
-            match self.endpoint.as_ref()?.GetMasterVolumeLevelScalar() {
+            let ep = self.endpoint.as_ref()?;
+            let muted = ep.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+            if muted {
+                return Some(0.0);
+            }
+            match ep.GetMasterVolumeLevelScalar() {
                 Ok(v) if v.is_finite() => Some(v),
                 _ => {
                     self.clear_interfaces();
@@ -336,6 +373,7 @@ pub struct PlatformMonitor {
     status_stop: Arc<(Mutex<bool>, Condvar)>,
     status_thread: Option<JoinHandle<()>>,
     frame_timer: Option<isize>,
+    ibeam_cursor: isize,
     synced_buttons: [bool; 3],
     cached_status: SystemStatus,
 }
@@ -375,7 +413,7 @@ impl PlatformMonitor {
                     SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), hmod, 0).ok();
                 let win_hook: HWINEVENTHOOK = SetWinEventHook(
                     EVENT_SYSTEM_MOVESIZESTART,
-                    EVENT_SYSTEM_MOVESIZEEND,
+                    EVENT_SYSTEM_DRAGDROPEND,
                     None,
                     Some(win_event_proc),
                     0,
@@ -489,6 +527,12 @@ impl PlatformMonitor {
             .and_then(|h| if h.is_invalid() { None } else { Some(h.0 as isize) })
         };
 
+        let ibeam_cursor = unsafe {
+            LoadCursorW(None, IDC_IBEAM)
+                .map(|h| h.0 as isize)
+                .unwrap_or(0)
+        };
+
         Self {
             enabled,
             state,
@@ -499,6 +543,7 @@ impl PlatformMonitor {
             status_stop,
             status_thread,
             frame_timer,
+            ibeam_cursor,
             synced_buttons: [false; 3],
             cached_status: SystemStatus::default(),
         }
@@ -682,6 +727,7 @@ impl PlatformMonitor {
                     out.push(InputEvent::ButtonUp(i as u8));
                     if i == 0 {
                         out.push(InputEvent::WindowDrag(false));
+                        out.push(InputEvent::OleDrag(false));
                     }
                 }
             }
@@ -700,6 +746,202 @@ impl PlatformMonitor {
         }
         self.cached_status
     }
+
+    pub fn inspect_pointer_context(&self, x: i32, y: i32) -> PointerContext {
+        if !self.enabled {
+            return PointerContext::default();
+        }
+        unsafe {
+            let mut ibeam_cursor = false;
+            if self.ibeam_cursor != 0 {
+                let mut ci = CURSORINFO {
+                    cbSize: std::mem::size_of::<CURSORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetCursorInfo(&mut ci).is_ok()
+                    && (ci.flags.0 & CURSOR_SHOWING.0) != 0
+                    && ci.hCursor.0 as isize == self.ibeam_cursor
+                {
+                    ibeam_cursor = true;
+                }
+            }
+
+            let drag_cls = to_wide_nul("SysDragImage");
+            let shell_drag_active = FindWindowW(PCWSTR(drag_cls.as_ptr()), None)
+                .map(|h| !h.0.is_null() && IsWindowVisible(h).as_bool())
+                .unwrap_or(false);
+
+            let mut file_surface = false;
+            let self_hwnd = self.state.self_hwnd.load(Ordering::Relaxed);
+            let hwnd = WindowFromPoint(POINT { x, y });
+            if !hwnd.0.is_null() && hwnd.0 as isize != self_hwnd {
+                let mut child_buf = [0u16; 128];
+                let child_len = GetClassNameW(hwnd, &mut child_buf);
+                let child_class = String::from_utf16_lossy(&child_buf[..child_len.max(0) as usize]);
+
+                let root = GetAncestor(hwnd, GA_ROOT);
+                let root_hwnd = if root.0.is_null() { hwnd } else { root };
+                let mut root_buf = [0u16; 128];
+                let root_len = GetClassNameW(root_hwnd, &mut root_buf);
+                let root_class = String::from_utf16_lossy(&root_buf[..root_len.max(0) as usize]);
+
+                file_surface = classify_file_surface(&root_class, &child_class, ibeam_cursor);
+            }
+
+            PointerContext {
+                ibeam_cursor,
+                file_surface,
+                shell_drag_active,
+            }
+        }
+    }
+
+    pub fn window_rect_by_hwnd(&self, raw_hwnd: isize) -> Option<[i32; 4]> {
+        if !self.enabled || raw_hwnd == 0 {
+            return None;
+        }
+        visible_window_rect(HWND(raw_hwnd as *mut _))
+    }
+
+    pub fn is_hwnd_at_point(&self, target_hwnd: isize, x: i32, y: i32) -> bool {
+        if !self.enabled || target_hwnd == 0 {
+            return false;
+        }
+        unsafe {
+            let hit = WindowFromPoint(POINT { x, y });
+            if hit.0.is_null() {
+                return false;
+            }
+            if hit.0 as isize == target_hwnd {
+                return true;
+            }
+            let root = GetAncestor(hit, GA_ROOT);
+            !root.0.is_null() && root.0 as isize == target_hwnd
+        }
+    }
+
+    pub fn foreground_perch_target(&self) -> Option<(isize, [i32; 4], bool)> {
+        if !self.enabled {
+            return None;
+        }
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg.0.is_null() {
+                return None;
+            }
+            let mut root = GetAncestor(fg, GA_ROOT);
+            if root.0.is_null() {
+                root = fg;
+            }
+            // Walk up owned popups/dialogs to their owning top-level app window.
+            for _ in 0..4 {
+                let owner = GetWindow(root, GW_OWNER).unwrap_or_default();
+                if owner.0.is_null() {
+                    break;
+                }
+                let next = GetAncestor(owner, GA_ROOT);
+                root = if next.0.is_null() { owner } else { next };
+            }
+            let self_hwnd = self.state.self_hwnd.load(Ordering::Relaxed);
+            if root.0.is_null() || root.0 as isize == self_hwnd {
+                return None;
+            }
+            let ex = GetWindowLongW(root, GWL_EXSTYLE) as u32;
+            if (ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0)) != 0 {
+                return None;
+            }
+            let mut buf = [0u16; 128];
+            let len = GetClassNameW(root, &mut buf);
+            if len > 0 {
+                let cls = String::from_utf16_lossy(&buf[..len as usize]);
+                if is_ignored_perch_class(&cls) {
+                    return None;
+                }
+            }
+            let r = visible_window_rect(root)?;
+            if (r[2] - r[0]) < 320 || (r[3] - r[1]) < 200 {
+                return None;
+            }
+            let zoomed = windows::Win32::UI::WindowsAndMessaging::IsZoomed(root).as_bool();
+            Some((root.0 as isize, r, zoomed))
+        }
+    }
+}
+
+fn is_ignored_perch_class(cls: &str) -> bool {
+    matches!(
+        cls,
+        "Progman"
+            | "WorkerW"
+            | "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "NotifyIconOverflowWindow"
+            | "ForegroundStaging"
+            | "Shell_InputSwitchTopLevelWindow"
+            | "XamlExplorerHostIslandWindow"
+            | "Windows.UI.Core.CoreWindow"
+            | "TaskListThumbnailWnd"
+            | "MultitaskingViewFrame"
+            | "#32768"
+            | "tooltips_class32"
+            | "IME"
+            | "MSCTFIME UI"
+    )
+}
+
+fn visible_window_rect(hwnd: HWND) -> Option<[i32; 4]> {
+    unsafe {
+        if hwnd.0.is_null() || !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return None;
+        }
+        let mut cloaked: u32 = 0;
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut _,
+            std::mem::size_of::<u32>() as u32,
+        )
+        .is_ok()
+            && cloaked != 0
+        {
+            return None;
+        }
+        let mut r = RECT::default();
+        let dwm_ok = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut r as *mut RECT as *mut _,
+            std::mem::size_of::<RECT>() as u32,
+        )
+        .is_ok();
+        if !dwm_ok && GetWindowRect(hwnd, &mut r).is_err() {
+            return None;
+        }
+        if r.right > r.left && r.bottom > r.top {
+            Some([r.left, r.top, r.right, r.bottom])
+        } else {
+            None
+        }
+    }
+}
+
+fn classify_file_surface(root_class: &str, child_class: &str, ibeam_cursor: bool) -> bool {
+    if ibeam_cursor {
+        return false;
+    }
+    if matches!(
+        child_class,
+        "Edit" | "RichEditD2DPT" | "RICHEDIT50W" | "RICHEDIT60W"
+    ) {
+        return false;
+    }
+    matches!(
+        root_class,
+        "Progman" | "WorkerW" | "CabinetWClass" | "ExploreWClass"
+    ) || matches!(
+        child_class,
+        "SHELLDLL_DefView" | "SysListView32" | "UIItemsView"
+    )
 }
 
 impl Drop for PlatformMonitor {
@@ -736,5 +978,105 @@ impl Drop for PlatformMonitor {
                 *guard = None;
             }
         }
+    }
+}
+
+const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const RUN_VALUE_NAME: &str = "Popurrs";
+
+fn to_wide_nul(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+pub fn get_autostart() -> bool {
+    let subkey = to_wide_nul(RUN_SUBKEY);
+    let value = to_wide_nul(RUN_VALUE_NAME);
+    let mut size: u32 = 0;
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            PCWSTR(value.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            None,
+            Some(&mut size),
+        )
+        .is_ok()
+            && size > 2
+    }
+}
+
+pub fn set_autostart(enabled: bool) -> Result<(), String> {
+    let subkey = to_wide_nul(RUN_SUBKEY);
+    let value = to_wide_nul(RUN_VALUE_NAME);
+    let mut hkey = HKEY::default();
+    unsafe {
+        let status = RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            None,
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            None,
+            &mut hkey,
+            None,
+        );
+        if status.is_err() {
+            return Err(format!("open Run key failed: {:?}", status));
+        }
+        let result = if enabled {
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("resolve current exe failed: {e}"))?;
+            let cmd = format!("\"{}\"", exe.display());
+            let data = to_wide_nul(&cmd);
+            let bytes = std::slice::from_raw_parts(data.as_ptr() as *const u8, data.len() * 2);
+            let st = RegSetValueExW(hkey, PCWSTR(value.as_ptr()), None, REG_SZ, Some(bytes));
+            if st.is_err() {
+                Err(format!("write Run value failed: {:?}", st))
+            } else {
+                Ok(())
+            }
+        } else {
+            let st = RegDeleteValueW(hkey, PCWSTR(value.as_ptr()));
+            if st.is_err() && st != ERROR_FILE_NOT_FOUND {
+                Err(format!("delete Run value failed: {:?}", st))
+            } else {
+                Ok(())
+            }
+        };
+        let _ = RegCloseKey(hkey);
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{classify_file_surface, is_ignored_perch_class};
+
+    #[test]
+    fn ignored_perch_class_filters_shell_and_transient_windows() {
+        assert!(is_ignored_perch_class("Progman"));
+        assert!(is_ignored_perch_class("WorkerW"));
+        assert!(is_ignored_perch_class("Shell_TrayWnd"));
+        assert!(is_ignored_perch_class("#32768"));
+        assert!(is_ignored_perch_class("tooltips_class32"));
+        assert!(is_ignored_perch_class("Windows.UI.Core.CoreWindow"));
+        assert!(!is_ignored_perch_class("Chrome_WidgetWin_1"));
+        assert!(!is_ignored_perch_class("Tauri Window"));
+        assert!(!is_ignored_perch_class("CabinetWClass"));
+    }
+
+    #[test]
+    fn classify_file_surface_distinguishes_files_and_text_inputs() {
+        assert!(classify_file_surface("CabinetWClass", "DirectUIHWND", false));
+        assert!(classify_file_surface("WorkerW", "SysListView32", false));
+        assert!(classify_file_surface("Progman", "SHELLDLL_DefView", false));
+        assert!(!classify_file_surface("CabinetWClass", "Edit", false));
+        assert!(!classify_file_surface("CabinetWClass", "RichEditD2DPT", false));
+        assert!(!classify_file_surface("CabinetWClass", "DirectUIHWND", true));
+        assert!(!classify_file_surface("Chrome_WidgetWin_1", "Chrome_RenderWidgetHostHWND", false));
+        assert!(!classify_file_surface("Chrome_WidgetWin_1", "Chrome_RenderWidgetHostHWND", true));
     }
 }

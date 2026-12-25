@@ -4,7 +4,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: mochi-desktop-manual
+  group: popurrs-desktop-manual
   cancel-in-progress: false
 jobs:
   desktop:
@@ -30,12 +30,11 @@ jobs:
           rustc --version
           node --version
       - name: Core unit tests
-        run: cargo +stable test --locked --manifest-path crates/mochi-core/Cargo.toml
-      - name: Verify assets and build frontend
+        run: cargo +stable test --locked --manifest-path crates/popurrs-core/Cargo.toml
+      - name: Build frontend
         working-directory: apps/desktop
         run: |
           npm ci --no-audit --no-fund
-          npm run check-rig
           npm run build
       - name: Compile embedded desktop host
         working-directory: apps/desktop/src-tauri

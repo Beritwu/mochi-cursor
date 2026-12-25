@@ -1,0 +1,6 @@
+{
+  "identifier": "panel-local",
+  "description": "Local control panel commands and events only. No shell, filesystem, network or keyboard permissions.",
+  "windows": ["panel"],
+  "permissions": ["core:default"]
+}

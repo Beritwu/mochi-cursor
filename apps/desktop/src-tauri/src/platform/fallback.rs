@@ -1,4 +1,4 @@
-use super::{InputEvent, SystemStatus};
+use super::{InputEvent, PointerContext, SystemStatus};
 use device_query::{DeviceQuery, DeviceState};
 
 pub struct PlatformMonitor {
@@ -78,4 +78,32 @@ impl PlatformMonitor {
     pub fn poll_status(&mut self, _cursor_x: i32, _cursor_y: i32) -> SystemStatus {
         SystemStatus::default()
     }
+
+    pub fn inspect_pointer_context(&self, _x: i32, _y: i32) -> PointerContext {
+        PointerContext {
+            ibeam_cursor: false,
+            file_surface: true,
+            shell_drag_active: false,
+        }
+    }
+
+    pub fn window_rect_by_hwnd(&self, _raw_hwnd: isize) -> Option<[i32; 4]> {
+        None
+    }
+
+    pub fn is_hwnd_at_point(&self, _target_hwnd: isize, _x: i32, _y: i32) -> bool {
+        true
+    }
+
+    pub fn foreground_perch_target(&self) -> Option<(isize, [i32; 4], bool)> {
+        None
+    }
+}
+
+pub fn get_autostart() -> bool {
+    false
+}
+
+pub fn set_autostart(_enabled: bool) -> Result<(), String> {
+    Ok(())
 }

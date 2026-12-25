@@ -1,30 +1,30 @@
-# Mochi Cursor
+# Popurrs
 
-Cross-platform desktop cursor pet built with Rust, Tauri 2, OpenBone, and Canvas2D.
+Cross-platform desktop cursor pet built with Rust, Tauri 2, and a WebGL2 3D Smooth-Min SDF renderer.
 
 ## Features
 
-- Layered 2D skeletal animation with 8-direction movement, rest pose, and mix-and-match headwear/neckwear outfits.
-- Pure Rust state machine (`crates/mochi-core`) handling movement, clicks, drag, scroll, shake, and idle transitions.
-- 2D frame-by-frame sprite pack fallback (`packs/black`, `packs/orange`) and bundled sound effects (`assets/`).
-- Local-only runtime: no network requests, no keyboard hooks, no executable scripts in character packs.
+- Real-time WebGL2 3D Smooth-Min SDF cat renderer with 2x SSAA, smooth Catmull-Rom tail, 5 coats (`black`, `orange`, `tuxedo`, `white`, `calico`), and mix-and-match 3D headwear/neckwear outfits.
+- Pure Rust state machine (`crates/popurrs-core`) handling spring-chase movement, clicks, drag stretch, scroll roll, shake purr/fall, volume meow, load spinner, and idle/sleep transitions.
+- Built-in Chinese control panel and interactive desk-mat playground (opened from the tray icon or `--panel`), with local settings persistence and optional autostart.
+- Bundled procedural sound effects (`assets/*.wav`).
+- Local-only runtime: no network requests, no keyboard hooks, no system volume writes.
 
 ## Build
 
 Requires Node.js 22+, Rust stable (MSVC toolchain recommended on Windows), and [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/).
 
 ```bash
-cargo test --locked --manifest-path crates/mochi-core/Cargo.toml
+cargo test --locked --manifest-path crates/popurrs-core/Cargo.toml
 
 cd apps/desktop
 npm ci
-npm run check-rig
 npm run build
 cargo build --manifest-path src-tauri/Cargo.toml --locked --features custom-protocol
 ```
 
-Run `mochi-desktop` to start the tray app, or pass `--smoke` to run an automated render check.
+Run `popurrs-desktop` to start the tray app, pass `--panel` to open the control panel on launch, or pass `--smoke` for an automated render check.
 
 ## License
 
-Code is licensed under the [MIT License](LICENSE). Bundled example art and sound assets are licensed under CC BY 4.0 (see [ASSETS-LICENSE.md](ASSETS-LICENSE.md)).
+Code is licensed under the [MIT License](LICENSE). Bundled sound and icon assets are licensed under CC BY 4.0 (see [ASSETS-LICENSE.md](ASSETS-LICENSE.md)).
