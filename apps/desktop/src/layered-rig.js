@@ -4,7 +4,7 @@ import {CanvasRenderer} from '@openbone/render-canvas';
 
 export const DIRS=['front','front-left','left','back-left','back'];
 export const DIRECTION_MAP=[['back-left',false],['back',false],['back-left',true],['left',false],['left',true],['front-left',false],['front',false],['front-left',true]];
-export const BASE_ACTIONS=['idle','walk','run','left','right','both','purr','load','stretch'];
+export const BASE_ACTIONS=['idle','walk','run','left','right','both','purr','load','stretch','roll','meow','wake'];
 export const REST_ACTIONS=['lie','sleep'];
 const SAFE=/^[a-zA-Z0-9_./-]+\.png$/;
 const ID=/^[a-zA-Z0-9_-]{1,48}$/;
@@ -42,29 +42,101 @@ function makeAnimation(name,duration,bones,view,options={}){
  const add=(id,p,values,curve)=>{if(b(id))out.push(timeline(id,p,values,curve));};
  const seq=(v0,v1,v2)=>[[0,v0],[duration/2,v1],[duration,v2]];
  const w=view.canvasWidth,h=view.canvasHeight;
- const torso=b('torso'),head=b('head');const side=options.side;
- if(name==='idle'||name==='purr'||name==='load'){
-  add('torso','scaleY',seq(1,name==='purr'?1.025:1.012,1));
-  add('head','rotation',seq(0,name==='purr'?2:1.5,0));
-  add('tail','rotation',[[0,-3],[duration*.35,4],[duration*.7,-2],[duration,-3]]);
+ const torso=b('torso'),side=options.side;
+
+ if(name==='idle'||name==='load'){
+  add('torso','scaleY',seq(1,1.015,1));
+  add('head','rotation',seq(0,2,0));
+  add('tail','rotation',[[0,-5],[duration*.35,5],[duration*.7,-3],[duration,-5]]);
+ }else if(name==='purr'){
+  add('torso','rotation',[[0,-5],[duration*.5,5],[duration,-5]]);
+  add('torso','scaleY',seq(1,1.05,1));
+  add('head','rotation',[[0,-6],[duration*.5,6],[duration,-6]]);
+  add('tail','rotation',[[0,-12],[duration*.5,12],[duration,-12]]);
  }else if(name==='walk'||name==='run'){
-  const amp=(name==='run'?6:5)*(side?1:.65),rise=h*(name==='run'?.013:.007);
+  const isRun=name==='run';
+  const amp=(isRun?19:14)*(side?1:.72);
+  const rise=h*(isRun?.042:.025);
+  const stepLift=h*(isRun?.032:.022);
+  const pitch=isRun?5:2.8;
   const phases=[['fore-near',1],['fore-far',-1],['hind-near',-1],['hind-far',1]];
-  for(const [id,d] of phases)add(id,'rotation',[[0,-amp*d],[duration*.25,0],[duration*.5,amp*d],[duration*.75,0],[duration,-amp*d]],linear);
-  if(torso)add('torso','y',[[0,torso.y],[duration*.25,torso.y+rise],[duration*.5,torso.y],[duration*.75,torso.y+rise],[duration,torso.y]]);
-  add('head','rotation',seq(-1.5,1.5,-1.5));add('tail','rotation',seq(-5,5,-5));
+  for(const [id,d] of phases){
+   const bone=b(id);
+   if(!bone)continue;
+   add(id,'rotation',[[0,-amp*d],[duration*.25,0],[duration*.5,amp*d],[duration*.75,0],[duration,-amp*d]],linear);
+   if(d>0){
+    add(id,'y',[[0,bone.y],[duration*.25,bone.y+stepLift],[duration*.5,bone.y],[duration,bone.y]]);
+   }else{
+    add(id,'y',[[0,bone.y],[duration*.5,bone.y],[duration*.75,bone.y+stepLift],[duration,bone.y]]);
+   }
+  }
+  if(torso){
+   add('torso','y',[[0,torso.y],[duration*.25,torso.y+rise],[duration*.5,torso.y],[duration*.75,torso.y+rise],[duration,torso.y]]);
+   add('torso','rotation',seq(-pitch,pitch,-pitch));
+   add('torso','scaleY',[[0,1],[duration*.25,.96],[duration*.5,1.03],[duration*.75,.96],[duration,1]]);
+  }
+  add('head','rotation',seq(isRun?-5.5:-3.8,isRun?5.5:3.8,isRun?-5.5:-3.8));
+  add('tail','rotation',seq(isRun?-15:-10,isRun?15:10,isRun?-15:-10));
  }else if(['left','right','both'].includes(name)){
   const selected=name==='left'?['fore-near']:name==='right'?['fore-far']:['fore-near','fore-far'];
   const active=selected.filter(b);if(!active.length&&b('fore-near'))active.push('fore-near');
-  for(const id of active){const bone=b(id);add(id,'rotation',[[0,0],[duration*.34,name==='right'?-6:6],[duration*.66,name==='right'?-6:6],[duration,0]]);add(id,'y',[[0,bone.y],[duration*.4,bone.y+h*.014],[duration,bone.y]]);}
-  add('head','rotation',seq(0,name==='right'?-3:3,0));
+  for(const id of active){
+   const bone=b(id);
+   const rot=side?-28:(id==='fore-far'?14:-14);
+   const lift=side?h*.036:h*.022;
+   const dx=side?-w*.018:(id==='fore-far'?w*.012:-w*.012);
+   add(id,'rotation',[[0,0],[duration*.22,rot],[duration*.55,rot*.82],[duration*.8,rot*.95],[duration,0]]);
+   add(id,'y',[[0,bone.y],[duration*.25,bone.y+lift],[duration*.65,bone.y+lift*.75],[duration,bone.y]]);
+   add(id,'x',[[0,bone.x],[duration*.25,bone.x+dx],[duration*.65,bone.x+dx*.7],[duration,bone.x]]);
+  }
+  if(torso){
+   add('torso','y',seq(torso.y,torso.y+h*.032,torso.y));
+   add('torso','scaleY',[[0,1],[duration*.25,1.07],[duration*.6,.96],[duration,1]]);
+   add('torso','rotation',seq(0,name==='right'?-6:6,0));
+  }
+  add('head','rotation',seq(0,name==='right'?-9:9,0));
+  add('tail','rotation',seq(0,12,0));
+ }else if(name==='roll'){
+  // Upright playful paw-paddling / kneading for scroll (no full-cat spinning).
+  const fn=b('fore-near');
+  if(fn){
+   const stroke=side?-18:-12;
+   add('fore-near','rotation',[[0,0],[duration*.2,stroke],[duration*.45,2],[duration*.7,stroke],[duration,0]]);
+   add('fore-near','y',[[0,fn.y],[duration*.2,fn.y+h*.024],[duration*.45,fn.y],[duration*.7,fn.y+h*.022],[duration,fn.y]]);
+  }
+  const ff=b('fore-far');
+  if(ff){
+   const stroke=side?-18:12;
+   add('fore-far','rotation',[[0,0],[duration*.2,2],[duration*.45,stroke],[duration*.7,2],[duration*.85,stroke],[duration,0]]);
+   add('fore-far','y',[[0,ff.y],[duration*.2,ff.y],[duration*.45,ff.y+h*.024],[duration*.7,ff.y],[duration*.85,ff.y+h*.022],[duration,ff.y]]);
+  }
+  if(torso){
+   add('torso','y',[[0,torso.y],[duration*.25,torso.y+h*.028],[duration*.5,torso.y],[duration*.75,torso.y+h*.028],[duration,torso.y]]);
+   add('torso','rotation',[[0,-4.5],[duration*.25,4.5],[duration*.5,-4.5],[duration*.75,4.5],[duration,-4.5]]);
+  }
+  add('head','rotation',[[0,-6],[duration*.5,6],[duration,-6]]);
+  add('tail','rotation',[[0,-12],[duration*.5,12],[duration,-12]]);
+ }else if(name==='meow'){
+  if(torso){
+   add('torso','y',[[0,torso.y],[duration*.25,torso.y+h*.042],[duration*.7,torso.y+h*.02],[duration,torso.y]]);
+   add('torso','scaleY',[[0,1],[duration*.25,1.07],[duration*.65,1.02],[duration,1]]);
+  }
+  add('head','rotation',[[0,0],[duration*.2,-12],[duration*.65,-8],[duration,0]]);
+  add('tail','rotation',[[0,0],[duration*.25,20],[duration*.75,10],[duration,0]]);
  }else if(name==='stretch'){
-  add('torso','scaleX',seq(1,1.035,1));add('torso','scaleY',seq(1,.97,1));add('tail','rotation',seq(0,6,0));
- }else if(name==='wake'||name==='meow'){
-  add('head','rotation',seq(0,name==='wake'?7:-5,0));
-  add('torso','scaleY',seq(1,1.02,1));
+  add('torso','scaleX',seq(1,1.1,1));
+  add('torso','scaleY',seq(1,.91,1));
+  add('fore-near','rotation',seq(0,-24,0));
+  add('fore-far','rotation',seq(0,-24,0));
+  add('tail','rotation',seq(0,18,0));
+ }else if(name==='wake'){
+  add('torso','scaleX',[[0,1.06],[duration*.5,.97],[duration,1]]);
+  add('torso','scaleY',[[0,.93],[duration*.5,1.05],[duration,1]]);
+  add('head','rotation',[[0,8],[duration*.45,-10],[duration,0]]);
+  add('tail','rotation',seq(0,16,0));
  }else if(name==='sleep'||name==='lie'){
-  add('torso','scaleY',seq(1,1.009,1));add('tail','rotation',seq(0,1.8,0));
+  add('torso','scaleY',seq(1,1.016,1));
+  add('tail','rotation',seq(0,3,0));
  }
  if(name==='idle'&&b('eye'))add('eye','scaleY',[[0,1],[duration*.72,1],[duration*.78,.08],[duration*.84,1],[duration,1]]);
  return {id:name,name,duration,timelines:out,events:[]};
@@ -116,8 +188,19 @@ export function buildDocument(view,key){
   if(neck!=='none')skins.push('neckwear-'+neck);
   doc.skeleton.skinSets.push({id,name:id,skins});
  }
- const rest=key.startsWith('sleep');const closed=view.layers.map((l,i)=>({l,id:'base_'+i})).filter(({l})=>l.state==='closed'||l.defaultVisible===false);const dur={idle:4,walk:.72,run:.44,left:.42,right:.42,both:.52,purr:1.3,load:3.2,stretch:.8,wake:.65,meow:1.1,lie:2.1,sleep:3.6};
- doc.animations=(rest?REST_ACTIONS:BASE_ACTIONS).map(n=>{const a=makeAnimation(n,dur[n],bones,view,{side:key==='left'||key.includes('-left')});if(n==='idle'&&closed.length){for(const {id} of closed)a.timelines.push({target:'slot',id,property:'color',keys:[[0,'#ffffff00'],[dur[n]*.74,'#ffffff00'],[dur[n]*.77,'#ffffffff'],[dur[n]*.83,'#ffffff00'],[dur[n],'#ffffff00']].map(([time,value])=>({time,value,curve:'stepped'}))});}if(n==='sleep'||n==='lie'){for(const {id} of closed)a.timelines.push({target:'slot',id,property:'color',keys:[{time:0,value:'#ffffffff',curve:'stepped'}]});}return a;});
+ const rest=key.startsWith('sleep');
+ const closed=view.layers.map((l,i)=>({l,id:'base_'+i})).filter(({l})=>l.state==='closed'||l.defaultVisible===false);
+ const dur={idle:4,walk:.72,run:.44,left:.42,right:.42,both:.52,purr:1.3,load:3.2,stretch:.8,wake:.65,meow:1.1,lie:2.1,sleep:3.6,roll:.64};
+ doc.animations=(rest?REST_ACTIONS:BASE_ACTIONS).map(n=>{
+  const a=makeAnimation(n,dur[n],bones,view,{side:key==='left'||key.includes('-left')});
+  if(n==='idle'&&closed.length){
+   for(const {id} of closed)a.timelines.push({target:'slot',id,property:'color',keys:[[0,'#ffffff00'],[dur[n]*.74,'#ffffff00'],[dur[n]*.77,'#ffffffff'],[dur[n]*.83,'#ffffff00'],[dur[n],'#ffffff00']].map(([time,value])=>({time,value,curve:'stepped'}))});
+  }
+  if((n==='sleep'||n==='lie'||n==='purr')&&closed.length){
+   for(const {id} of closed)a.timelines.push({target:'slot',id,property:'color',keys:[{time:0,value:'#ffffffff',curve:'stepped'}]});
+  }
+  return a;
+ });
  return doc;
 }
 
@@ -156,8 +239,6 @@ export class LayeredPet {
   if(REST_ACTIONS.includes(action)&&this.pack.views['sleep-left']){view='sleep-left';mirror=[2,4,7].includes(dir);}
   else if(action==='sit'&&this.pack.views['sit-left']){view='sit-left';mirror=[2,4,7].includes(dir);action='idle';}
   else if(!BASE_ACTIONS.includes(action)){
-   // Keep equipped accessories visible on unsupported actions. The legacy player
-   // may use an original PNG animation only when no outfit is equipped.
    if(hat==='none'&&neck==='none')return null;
    action='idle';
   }
@@ -179,10 +260,11 @@ export class LayeredPet {
   halo(this.outerCtx,radius+Math.min(3,Math.max(0,Number(outline.outerWidthPixels??1))),hex(outline.outerInk,'#473b3c'));
   halo(this.strokeCtx,radius,hex(outline.ivory??outline.color,'#fff6df'));
   const ctx=this.ctx,W=this.canvas.width,H=this.canvas.height;
-  const scale=Math.min(W/w,H/h)*.96,ow=w*scale,oh=h*scale;
+  const scale=Math.min(W/w,H/h)*.90,ow=w*scale,oh=h*scale;
+  const oy=(H-oh)/2+H*.035;
   ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,W,H);ctx.save();ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';
   if(mirror){ctx.translate(W,0);ctx.scale(-1,1);}
-  ctx.drawImage(this.outer,(W-ow)/2,(H-oh)/2,ow,oh);ctx.drawImage(this.stroke,(W-ow)/2,(H-oh)/2,ow,oh);ctx.drawImage(this.art,(W-ow)/2,(H-oh)/2,ow,oh);ctx.restore();
+  ctx.drawImage(this.outer,(W-ow)/2,oy,ow,oh);ctx.drawImage(this.stroke,(W-ow)/2,oy,ow,oh);ctx.drawImage(this.art,(W-ow)/2,oy,ow,oh);ctx.restore();
   const draw=s.instance.skeleton.drawList().filter(i=>i.color[3]>.025);const occluded=[];const styles=Object.keys(this.pack.views[view].outfits).sort();if(hat!=='none'&&this.pack.views[view].outfits[styles[hat==='a'?0:1]].occludedCategories?.includes('headwear'))occluded.push('headwear');if(neck!=='none'&&this.pack.views[view].outfits[styles[neck==='a'?0:1]].occludedCategories?.includes('neckwear'))occluded.push('neckwear');
   return {view,mirror,requested,clip:action,hat,neck,occluded,slots:draw.length,skin,source:requested===action?'rig2d':'rig2d-hold',images:draw.map(i=>i.image?.id??'').filter(Boolean)};
  }
