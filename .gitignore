@@ -12,3 +12,7 @@ bench-*.txt
 node_modules/
 dist/
 .DS_Store
+
+# Generated asset copies and Tauri schemas
+apps/desktop/public/packs/
+apps/desktop/src-tauri/gen/

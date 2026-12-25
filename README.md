@@ -1,42 +1,47 @@
-# Mochi Cursor / 桌面猫咪
+# Mochi Cursor / 墨奇猫咪
 
-一个开源的轻量桌面休闲宠物运行时。免费桌宠本体、可扩展角色包、鼠标互动和动作规则；不包含商业商城、钱包、创作者结算、Joi 或远程任务管理。
+一个开源、可扩展的桌面休闲宠物与鼠标伙伴运行时。公开部分包括角色资源规范、动作规则、透明桌面宿主和基础猫咪素材。不包含商业商城、社交结算、付费币、Joi 远程管理或任何账号服务。
 
-**技术方向（已定）**：Rust 共享规则内核 + Tauri 2 桌面外壳 + Three.js 实时低模 3D / GLB 角色为主；PNG 2D 渲染作为低功耗兼容模式。此仓库第一批提交是实际可运行的 Windows 原生参考版和已通过测试的 Rust 共享核心。Tauri 三端壳与 GLB 动画绑定仍在实施，不能将当前参考程序说成正式三端 3D 版。
+## 实时 3D 原型
 
-## 现有 Windows 可运行版
-- 黑猫、橘猫、本地角色包加载/替换、16种动作、八方向。
-- 原系统光标不变，透明宠物点击穿透；托盘切换角色、大小、声音、勿扰和彩色热点。
-- 不监听键盘、不记录具体输入内容，不读取屏幕内容，不上传数据。
-- Windows 10/11 x64；系统自带 .NET Framework 4.x 编译器，PowerShell 构建。
+统一主线：**Rust + Tauri 2 + Three.js + GLB**。黑猫使用用户确认的 R05d 插画式造型和 R06 基础骨骼，采用平涂贴面眼睛和本地透明描边。原 2D 角色包保留为兼容路径。
 
-在仓库目录运行：
-    
+目前为开发预览，不是正式发行版：
+
+- Windows 透明、不抢焦点、点击穿透的桌面宿主；默认 96px，托盘可切换 64/96/128px、2D/3D、显示和隐藏。
+- 50 骨骼关节，7 个动画（idle / walk / run / sit / sleep / left / right）和一个独立趴卧保持姿态 lie。
+- 另外 8 个尚未完成的 3D 动作使用已存在的 2D 资源，不以待机假装完成。
+- 站姿、坐姿、卧姿之间目前明确切换；自然过渡、走跑打磨还需要继续验收。
+- 不读取键盘、不记录鼠标输入、不读取屏幕、不上传数据。
+
+### 从源码构建
+
+需要 Node.js 22+、Rust stable 和 [Tauri 系统依赖](https://v2.tauri.app/start/prerequisites/)。
+
+    cd apps/desktop
+    npm ci
+    npm run check-model
+    npm run build
+    cargo build --manifest-path src-tauri/Cargo.toml --locked --features custom-protocol
+
+Windows 推荐 MSVC。运行生成的 mochi-desktop.exe，托盘可以退出。隐藏启动测试使用 --smoke 验证实际 WebGL 像素。更多细节见 [实时桌面开发文档](docs/realtime-desktop.md)。
+
+### 跨平台状态
+
+Windows x64 开发构建和隐藏初始化/实际像素检查已运行通过。Windows 真人鼠标交互、macOS 和 Linux 图形桌面仍需实机验收。macOS/Linux 的编译 CI 为手动触发，不会因文档提交自动启动。Linux 当前仅尝试 X11，全局 Wayland 输入不受支持。
+
+## Windows 2D 兼容参考版
+
+支持桌面透明点击穿透、两套示例角色、16 个动作和 8 方向规则。保留独立参考构建：
+
     powershell -File .\build.ps1
 
-双击 Mochi.exe；托盘右键退出。编译输出不纳入源码仓库。
-新角色包请参照 packs/black/manifest.json 或 docs/character-pack-v1.md。
+双击 Mochi.exe，托盘退出。自定义 PNG 角色包参考 [角色包契约](docs/character-pack-v1.md)。
 
-## Rust 共享规则内核
+## 测试和资产
 
-    cargo test --manifest-path crates/mochi-core/Cargo.toml
+    cargo test --manifest-path crates/mochi-core/Cargo.toml --locked
 
-Windows GNU LLVM 混合环境若缺 libgcc，可选已安装的 MSVC 工具链：
+Rust 规则内核 5 项测试通过。初始 Windows 2D 版本已通过 360 项断言、160 张 PNG 解码、4096 次资源选择。初版 3D 不声称已完成全部动作、游戏、双人社交或商业化。
 
-    cargo +stable-x86_64-pc-windows-msvc test --manifest-path crates/mochi-core/Cargo.toml
-
-核心不依赖任何操作系统或第三方 crate，当前覆盖位置、点击、方向、动作状态、动画资源路由和镜像规则。此内核后续接入 Tauri 2 桌面外壳。
-
-## 验收状态
-
-| 项目 | 状态 |
-| --- | --- |
-| Windows 原生2D参考版 | 360项规则/路径断言，2示例角色包160 PNG解码，4096动画资源选择通过 |
-| 新增自定义角色包 | 隔离副本真实加载第3个包，240 PNG和6144资源选择通过；拒绝路径越界 |
-| Rust共享内核 | Windows MSVC实际运行5测试通过 |
-| Linux / macOS | 原生兼容调查及参考实现推进；正式Tauri桌面运行需实际验收 |
-| 实时GLB角色与3D动画 | 后续主线施工，不是本次已交付功能 |
-    
-初始示例中前斜方向走跑各8绘制帧，其余六方向还为2关键帧。项目主要目标是可复用动作资产和桌面轻量体验，不将测试通过等同于人工体验或完整功能验收。
-
-代码 MIT；示例美术音效单独见 ASSETS-LICENSE.md。现有猫咪原画独立创作，不使用外部项目代码或美术。
+代码 MIT，示例资产见 [ASSETS-LICENSE.md](ASSETS-LICENSE.md)。R06 可编辑 Blender 源文件存放在 art/3d，运行资产在 apps/desktop/public/models。

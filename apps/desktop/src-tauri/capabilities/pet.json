@@ -1,0 +1,6 @@
+{
+  "identifier":"pet-local",
+  "description":"Local rendering events only. No shell, filesystem, network or keyboard permissions.",
+  "windows":["pet"],
+  "permissions":["core:event:default"]
+}
