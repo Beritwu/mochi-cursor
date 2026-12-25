@@ -92,6 +92,7 @@ pub struct FollowerOutput {
     pub y: f64,
     pub action: Action,
     pub heading: f32,
+    pub head_yaw: f32,
     pub direction: u8,
     pub phase: f64,
     pub gait: f32,
@@ -99,6 +100,10 @@ pub struct FollowerOutput {
     pub loudness: f32,
     pub drag: bool,
     pub sound_cue: Option<Action>,
+}
+
+fn moving_hint(speed: f64) -> bool {
+    speed > 28.0
 }
 
 fn wrap_angle(mut a: f32) -> f32 {
@@ -167,7 +172,7 @@ fn cycle_duration(action: Action) -> f64 {
         Action::Idle => 4.0,
         Action::Sit => 4.0,
         Action::Walk => 0.62,
-        Action::Run => 0.36,
+        Action::Run => 0.42,
         Action::Roll => 0.56,
         Action::Load => 1.6,
         Action::Sleep => 3.8,
@@ -188,6 +193,7 @@ pub struct SmoothFollower {
     down_at: Option<(f64, f64)>,
     dragging: bool,
     heading: f32,
+    head_heading: f32,
     wanted_heading: f32,
     speed: f64,
     action: Action,
@@ -221,6 +227,7 @@ impl SmoothFollower {
             down_at: None,
             dragging: false,
             heading: 2.25,
+            head_heading: 2.25,
             wanted_heading: 2.25,
             speed: 0.0,
             action: Action::Idle,
@@ -404,11 +411,41 @@ impl SmoothFollower {
             {
                 turn -= if turn > 0.0 { 2.0 * pi } else { -2.0 * pi };
             }
-            let max_step = (dt as f32) * if urgent_face { 36.0 } else { 14.0 };
-            let damp = 1.0 - (-(if urgent_face { 32.0 } else { 16.0 }) * dt as f32).exp();
+            let max_step = (dt as f32) * if urgent_face { 34.0 } else { 12.5 };
+            let damp = 1.0 - (-(if urgent_face { 28.0 } else { 12.0 }) * dt as f32).exp();
             let delta = (turn * damp).clamp(-max_step, max_step);
             self.heading = wrap_angle(self.heading + delta);
         }
+
+        // Head-leads-body turning: head looks toward the target faster than the body pivots.
+        let lock_head = inp.focus_sleep
+            || inp.panel_peek
+            || matches!(self.action, Action::Fall | Action::Roll);
+        let head_target = if lock_head {
+            self.heading
+        } else if !inp.park
+            && matches!(self.action, Action::Idle | Action::Sit | Action::Lie)
+            && !moving_hint(self.speed)
+            && (inp.x - self.pos_x).hypot(inp.y - self.pos_y) > 16.0
+            && (inp.x - self.pos_x).hypot(inp.y - self.pos_y) < 180.0
+        {
+            (inp.y - self.pos_y).atan2(inp.x - self.pos_x) as f32
+        } else {
+            self.wanted_heading
+        };
+        if lock_head {
+            self.head_heading = self.heading;
+        } else {
+            let h_turn = wrap_angle(head_target - self.head_heading);
+            let h_max = (dt as f32) * 42.0;
+            let h_damp = 1.0 - (-30.0 * dt as f32).exp();
+            self.head_heading = wrap_angle(self.head_heading + (h_turn * h_damp).clamp(-h_max, h_max));
+        }
+        let head_yaw = if lock_head {
+            0.0
+        } else {
+            wrap_angle(self.head_heading - self.heading).clamp(-0.62, 0.62)
+        };
 
         // Exact spring chase placing the projected 3D paw tip directly onto (inp.x, inp.y).
         let s = if inp.canvas_px > 16.0 { inp.canvas_px } else { 128.0 };
@@ -512,7 +549,7 @@ impl SmoothFollower {
             let cue = self.action != Action::Roll;
             self.set_action(Action::Roll, false, cue);
         } else if moving {
-            if self.action == Action::Sleep {
+            if matches!(self.action, Action::Sleep | Action::Lie) {
                 self.set_action(Action::Wake, true, true);
             } else {
                 let next = if self.speed > if self.action == Action::Run { 280.0 } else { 420.0 } {
@@ -524,8 +561,10 @@ impl SmoothFollower {
             }
         } else if inp.busy {
             self.set_action(Action::Load, false, false);
-        } else if self.idle_secs > 14.0 {
+        } else if self.idle_secs > 15.0 {
             self.set_action(Action::Sleep, false, false);
+        } else if self.idle_secs > 9.5 {
+            self.set_action(Action::Lie, false, false);
         } else if self.idle_secs > 4.5 {
             self.set_action(Action::Sit, false, false);
         } else {
@@ -537,7 +576,7 @@ impl SmoothFollower {
         }
 
         self.gait = match self.action {
-            Action::Run => ((self.speed / 220.0) as f32).clamp(1.3, 3.0),
+            Action::Run => ((self.speed / 300.0) as f32).clamp(1.0, 1.85),
             Action::Walk => ((self.speed / 120.0) as f32).clamp(0.8, 2.4),
             Action::Stretch => {
                 if self.speed > 18.0 {
@@ -573,6 +612,7 @@ impl SmoothFollower {
             y: self.pos_y,
             action: self.action,
             heading: self.heading,
+            head_yaw,
             direction: heading_to_dir8(self.heading),
             phase,
             gait: self.gait,
@@ -1036,5 +1076,71 @@ mod follower_tests {
             "expected panel_peek heading ~1.57, got {}",
             peek_out.heading
         );
+    }
+
+    #[test]
+    fn head_leads_body_during_turn() {
+        let mut f = SmoothFollower::new(300.0, 300.0);
+        f.heading = 0.0;
+        f.head_heading = 0.0;
+        f.wanted_heading = 0.0;
+        // Sharp turn target straight south (heading ~ +1.57 rad).
+        let first = f.step(
+            0.016,
+            PointerInput {
+                x: 300.0,
+                y: 520.0,
+                canvas_px: 128.0,
+                ..Default::default()
+            },
+        );
+        assert!(
+            first.head_yaw > 0.08,
+            "expected head_yaw to lead toward positive turn, got {}",
+            first.head_yaw
+        );
+        let mut settled = first;
+        for _ in 0..80 {
+            settled = f.step(
+                0.016,
+                PointerInput {
+                    x: 300.0,
+                    y: 520.0,
+                    canvas_px: 128.0,
+                    ..Default::default()
+                },
+            );
+        }
+        assert!(
+            settled.head_yaw.abs() < 0.15,
+            "expected head_yaw to settle back near 0 after body aligns, got {}",
+            settled.head_yaw
+        );
+    }
+
+    #[test]
+    fn rest_chain_transitions_idle_sit_lie_sleep_wake() {
+        let mut f = SmoothFollower::new(300.0, 300.0);
+        f.snap(300.0, 300.0);
+        let mut out = f.step(0.016, PointerInput { x: 300.0, y: 300.0, canvas_px: 128.0, ..Default::default() });
+        // Settle onto initial paw offset before checking rest chain.
+        for _ in 0..40 {
+            out = f.step(0.04, PointerInput { x: 300.0, y: 300.0, canvas_px: 128.0, ..Default::default() });
+        }
+        assert_eq!(out.action, Action::Idle);
+        let mut saw_sit = false;
+        let mut saw_lie = false;
+        let mut saw_sleep = false;
+        for _ in 0..420 {
+            out = f.step(0.04, PointerInput { x: 300.0, y: 300.0, canvas_px: 128.0, ..Default::default() });
+            if out.action == Action::Sit { saw_sit = true; }
+            if out.action == Action::Lie { saw_lie = true; }
+            if out.action == Action::Sleep { saw_sleep = true; }
+        }
+        assert!(saw_sit && saw_lie && saw_sleep, "expected Sit -> Lie -> Sleep chain");
+        assert_eq!(out.action, Action::Sleep);
+
+        let wake = f.step(0.016, PointerInput { x: 480.0, y: 300.0, canvas_px: 128.0, ..Default::default() });
+        assert_eq!(wake.action, Action::Wake);
     }
 }

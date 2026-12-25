@@ -149,15 +149,20 @@ struct PetFrame {
     action: String,
     direction: u8,
     heading: f32,
+    head_yaw: f32,
     phase: f64,
     gait: f32,
     roll_dir: f32,
     loudness: f32,
     coat: String,
+    expr: String,
     visible: bool,
     opacity: f32,
     hat: String,
+    glasses: String,
     neck: String,
+    clothes: String,
+    socks: String,
     drag: bool,
     park: bool,
 }
@@ -238,22 +243,42 @@ fn main() {
             )?;
 
             let outfit_a =
-                MenuItem::with_id(app, "outfit-a", "贝雷帽 + 粉领结", true, None::<&str>)?;
+                MenuItem::with_id(app, "outfit-a", "文艺贝雷套（贝雷帽+粉领结）", true, None::<&str>)?;
             let outfit_b = MenuItem::with_id(
                 app,
                 "outfit-b",
-                "金框眼镜 + 蓝围巾",
+                "学院毛衣套（眼镜+围巾+毛衣+条纹袜）",
+                true,
+                None::<&str>,
+            )?;
+            let outfit_c = MenuItem::with_id(
+                app,
+                "outfit-c",
+                "小国王披风套（皇冠+披风+小黄靴）",
                 true,
                 None::<&str>,
             )?;
             let outfit_none = MenuItem::with_id(app, "outfit-none", "清空配饰", true, None::<&str>)?;
-            let hat = MenuItem::with_id(app, "hat", "切换头饰", true, None::<&str>)?;
+            let hat = MenuItem::with_id(app, "hat", "切换帽子", true, None::<&str>)?;
+            let glasses = MenuItem::with_id(app, "glasses", "切换眼镜", true, None::<&str>)?;
             let neck = MenuItem::with_id(app, "neck", "切换颈饰", true, None::<&str>)?;
+            let clothes = MenuItem::with_id(app, "clothes", "切换衣服", true, None::<&str>)?;
+            let socks = MenuItem::with_id(app, "socks", "切换袜靴", true, None::<&str>)?;
             let outfits_menu = Submenu::with_items(
                 app,
                 "装扮与配饰",
                 true,
-                &[&outfit_a, &outfit_b, &outfit_none, &hat, &neck],
+                &[
+                    &outfit_a,
+                    &outfit_b,
+                    &outfit_c,
+                    &outfit_none,
+                    &hat,
+                    &glasses,
+                    &neck,
+                    &clothes,
+                    &socks,
+                ],
             )?;
 
             let size96 = MenuItem::with_id(app, "size96", "小（96 px）", true, None::<&str>)?;
@@ -377,15 +402,31 @@ fn main() {
                         "coat-calico" => next.coat = "calico".into(),
                         "outfit-a" => {
                             next.hat = "a".into();
+                            next.glasses = "none".into();
                             next.neck = "a".into();
+                            next.clothes = "none".into();
+                            next.socks = "none".into();
                         }
                         "outfit-b" => {
-                            next.hat = "b".into();
+                            next.hat = "none".into();
+                            next.glasses = "a".into();
                             next.neck = "b".into();
+                            next.clothes = "a".into();
+                            next.socks = "a".into();
+                        }
+                        "outfit-c" => {
+                            next.hat = "b".into();
+                            next.glasses = "none".into();
+                            next.neck = "none".into();
+                            next.clothes = "b".into();
+                            next.socks = "b".into();
                         }
                         "outfit-none" => {
                             next.hat = "none".into();
+                            next.glasses = "none".into();
                             next.neck = "none".into();
+                            next.clothes = "none".into();
+                            next.socks = "none".into();
                         }
                         "hat" => {
                             next.hat = match next.hat.as_str() {
@@ -395,8 +436,32 @@ fn main() {
                             }
                             .into();
                         }
+                        "glasses" => {
+                            next.glasses = match next.glasses.as_str() {
+                                "none" => "a",
+                                "a" => "b",
+                                _ => "none",
+                            }
+                            .into();
+                        }
                         "neck" => {
                             next.neck = match next.neck.as_str() {
+                                "none" => "a",
+                                "a" => "b",
+                                _ => "none",
+                            }
+                            .into();
+                        }
+                        "clothes" => {
+                            next.clothes = match next.clothes.as_str() {
+                                "none" => "a",
+                                "a" => "b",
+                                _ => "none",
+                            }
+                            .into();
+                        }
+                        "socks" => {
+                            next.socks = match next.socks.as_str() {
                                 "none" => "a",
                                 "a" => "b",
                                 _ => "none",
@@ -480,6 +545,7 @@ fn main() {
                 let mut prev_gait: f32 = 1.0;
                 let mut prev_action = Action::Idle;
                 let mut prev_heading: f32 = 99.0;
+                let mut prev_head_yaw: f32 = 99.0;
                 let mut prev_dir: u8 = 99;
                 let mut prev_opacity: f32 = 1.0;
                 let mut prev_visible = false;
@@ -925,6 +991,7 @@ fn main() {
                         || (opacity - prev_opacity).abs() > 0.01
                         || (out.gait - prev_gait).abs() >= 0.05
                         || (out.heading - prev_heading).abs() >= 0.012
+                        || (out.head_yaw - prev_head_yaw).abs() >= 0.012
                         || (out.phase - prev_phase).abs() >= if stationary { 0.02 } else { 0.004 }
                         || out.phase < prev_phase;
 
@@ -938,6 +1005,7 @@ fn main() {
                         prev_settings = Some(s.clone());
                         prev_action = out.action;
                         prev_heading = out.heading;
+                        prev_head_yaw = out.head_yaw;
                         prev_dir = out.direction;
                         prev_opacity = opacity;
                         prev_visible = visible_now;
@@ -950,15 +1018,20 @@ fn main() {
                                 action: out.action.name().into(),
                                 direction: out.direction,
                                 heading: out.heading,
+                                head_yaw: out.head_yaw,
                                 phase: out.phase,
                                 gait: out.gait,
                                 roll_dir: out.roll_dir,
                                 loudness: out.loudness,
                                 coat: s.coat,
+                                expr: s.expr,
                                 visible: visible_now,
                                 opacity,
                                 hat: s.hat,
+                                glasses: s.glasses,
                                 neck: s.neck,
+                                clothes: s.clothes,
+                                socks: s.socks,
                                 drag: out.drag,
                                 park: s.park,
                             },

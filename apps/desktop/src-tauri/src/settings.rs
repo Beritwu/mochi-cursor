@@ -12,8 +12,12 @@ pub struct Settings {
     pub autostart: bool,
     pub size: u16,
     pub coat: String,
+    pub expr: String,
     pub hat: String,
+    pub glasses: String,
     pub neck: String,
+    pub clothes: String,
+    pub socks: String,
     pub volume: u8,
 }
 
@@ -27,8 +31,12 @@ impl Default for Settings {
             autostart: false,
             size: 128,
             coat: "black".into(),
+            expr: "auto".into(),
             hat: "none".into(),
+            glasses: "none".into(),
             neck: "none".into(),
+            clothes: "none".into(),
+            socks: "none".into(),
             volume: 85,
         }
     }
@@ -47,14 +55,23 @@ impl Settings {
             "black" | "orange" | "tuxedo" | "white" | "calico" => self.coat.clone(),
             _ => "black".into(),
         };
-        self.hat = match self.hat.as_str() {
-            "none" | "a" | "b" => self.hat.clone(),
-            _ => "none".into(),
+        self.expr = match self.expr.as_str() {
+            "auto" | "neutral" | "happy" | "curious" | "smug" | "confused" | "angry"
+            | "scared" | "surprised" | "sleepy" | "cuddly" => self.expr.clone(),
+            _ => "auto".into(),
         };
-        self.neck = match self.neck.as_str() {
-            "none" | "a" | "b" => self.neck.clone(),
-            _ => "none".into(),
-        };
+        for slot in [
+            &mut self.hat,
+            &mut self.glasses,
+            &mut self.neck,
+            &mut self.clothes,
+            &mut self.socks,
+        ] {
+            *slot = match slot.as_str() {
+                "none" | "a" | "b" => slot.clone(),
+                _ => "none".into(),
+            };
+        }
     }
 
     pub fn load(path: &Path) -> Self {
@@ -98,8 +115,12 @@ mod tests {
             autostart: true,
             size: 160,
             coat: "calico".into(),
+            expr: "smug".into(),
             hat: "a".into(),
+            glasses: "b".into(),
             neck: "b".into(),
+            clothes: "a".into(),
+            socks: "b".into(),
             volume: 42,
         };
         original.save(&path).expect("save should succeed");
@@ -115,22 +136,36 @@ mod tests {
             size: 500,
             volume: 250,
             coat: "invalid".into(),
+            expr: "bogus".into(),
             hat: "invalid".into(),
+            glasses: "bad".into(),
             neck: "nope".into(),
+            clothes: "nope".into(),
+            socks: "nope".into(),
             ..Settings::default()
         };
         s.sanitize();
         assert_eq!(s.size, 160);
         assert_eq!(s.volume, 100);
         assert_eq!(s.coat, "black");
+        assert_eq!(s.expr, "auto");
         assert_eq!(s.hat, "none");
+        assert_eq!(s.glasses, "none");
         assert_eq!(s.neck, "none");
+        assert_eq!(s.clothes, "none");
+        assert_eq!(s.socks, "none");
 
         s.size = 64;
         s.coat = "calico".into();
+        s.expr = "curious".into();
+        s.clothes = "a".into();
+        s.socks = "b".into();
         s.sanitize();
         assert_eq!(s.size, 96);
         assert_eq!(s.coat, "calico");
+        assert_eq!(s.expr, "curious");
+        assert_eq!(s.clothes, "a");
+        assert_eq!(s.socks, "b");
     }
 
     #[test]
@@ -139,6 +174,10 @@ mod tests {
         let mut parsed: Settings = serde_json::from_str(raw).expect("legacy json should parse");
         parsed.sanitize();
         assert_eq!(parsed.coat, "calico");
+        assert_eq!(parsed.expr, "auto");
+        assert_eq!(parsed.glasses, "none");
+        assert_eq!(parsed.clothes, "none");
+        assert_eq!(parsed.socks, "none");
         assert_eq!(parsed.size, 128);
         assert_eq!(parsed.volume, 70);
     }

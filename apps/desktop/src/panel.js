@@ -23,11 +23,25 @@ const ACTIONS = [
 ];
 
 const COAT_LIST = [
-  { id: 'black', label: '纯黑猫', swatch: '#1c1a20' },
-  { id: 'orange', label: '橘猫', swatch: 'linear-gradient(135deg, #e88e3d 55%, #b85618)' },
-  { id: 'tuxedo', label: '奶牛猫', swatch: 'linear-gradient(135deg, #1b1b22 52%, #f8f7f3 53%)' },
-  { id: 'white', label: '雪白猫', swatch: '#f6f4ef' },
-  { id: 'calico', label: '三花猫', swatch: 'conic-gradient(#f8f4ec 0 180deg, #e27e2f 180deg 280deg, #1e1c22 280deg)' },
+  { id: 'black', label: '纯黑猫', trait: '灵巧修长', swatch: '#1c1a20' },
+  { id: 'orange', label: '橘猫', trait: '圆胖短腿', swatch: 'linear-gradient(135deg, #e88e3d 55%, #b85618)' },
+  { id: 'tuxedo', label: '奶牛猫', trait: '活泼花斑', swatch: 'linear-gradient(135deg, #1b1b22 52%, #f8f7f3 53%)' },
+  { id: 'white', label: '雪白猫', trait: '柔软清秀', swatch: '#f6f4ef' },
+  { id: 'calico', label: '三花猫', trait: '小巧傲娇', swatch: 'conic-gradient(#f8f4ec 0 180deg, #e27e2f 180deg 280deg, #1e1c22 280deg)' },
+];
+
+const EXPRESSION_LIST = [
+  { id: 'auto', label: '跟随动作' },
+  { id: 'neutral', label: '自然' },
+  { id: 'happy', label: '开心' },
+  { id: 'curious', label: '好奇' },
+  { id: 'smug', label: '得意' },
+  { id: 'confused', label: '疑惑' },
+  { id: 'angry', label: '生气' },
+  { id: 'scared', label: '害怕' },
+  { id: 'surprised', label: '惊讶' },
+  { id: 'sleepy', label: '困倦' },
+  { id: 'cuddly', label: '撒娇' },
 ];
 
 const DEFAULT_SETTINGS = {
@@ -38,8 +52,12 @@ const DEFAULT_SETTINGS = {
   autostart: false,
   size: 128,
   coat: 'black',
+  expr: 'auto',
   hat: 'none',
+  glasses: 'none',
   neck: 'none',
+  clothes: 'none',
+  socks: 'none',
   volume: 85,
 };
 
@@ -48,8 +66,10 @@ function sanitizeLocal(raw) {
   s.size = [96, 128, 160].includes(Number(s.size)) ? Number(s.size) : 128;
   s.volume = Math.max(0, Math.min(100, Math.round(Number(s.volume) || 0)));
   if (!['black', 'orange', 'tuxedo', 'white', 'calico'].includes(s.coat)) s.coat = 'black';
-  if (!['none', 'a', 'b'].includes(s.hat)) s.hat = 'none';
-  if (!['none', 'a', 'b'].includes(s.neck)) s.neck = 'none';
+  if (!EXPRESSION_LIST.some((e) => e.id === s.expr)) s.expr = 'auto';
+  for (const k of ['hat', 'glasses', 'neck', 'clothes', 'socks']) {
+    if (!['none', 'a', 'b'].includes(s[k])) s[k] = 'none';
+  }
   return s;
 }
 
@@ -188,6 +208,7 @@ export async function mountPanel() {
     x: 150,
     y: 205,
     heading: 2.15,
+    headHeading: 2.15,
     phase: 0,
     gait: 1,
     rollDir: 1,
@@ -353,63 +374,74 @@ export async function mountPanel() {
         }, [
           el('span', { className: 'swatch', style: `background:${c.swatch}` }),
           el('span', { textContent: c.label }),
+          el('span', { className: 'coat-trait', textContent: c.trait }),
         ]),
       )),
+    ]);
+
+    const makeSlotControl = (label, key, opts) => el('div', {}, [
+      el('div', { className: 'section-note', style: 'margin-bottom:4px', textContent: label }),
+      el('div', { className: 'pill-row' }, opts.map(([id, text]) => el('button', {
+        type: 'button',
+        className: `pill-btn${settings[key] === id ? ' active' : ''}`,
+        textContent: text,
+        onClick: () => saveSettings({ [key]: id }),
+      }))),
     ]);
 
     const presetRow = el('div', { className: 'section-block' }, [
       el('div', { className: 'section-label' }, [
         el('span', { textContent: '快速套装与配饰' }),
-        el('span', { className: 'section-note', textContent: '头饰与颈饰可自由混搭' }),
+        el('span', { className: 'section-note', textContent: '5 大独立锚点自由混搭' }),
       ]),
       el('div', { className: 'pill-row', style: 'margin-bottom:10px' }, [
         el('button', {
           type: 'button',
           className: 'btn-secondary',
-          textContent: '贝雷帽 + 领结',
-          onClick: () => saveSettings({ hat: 'a', neck: 'a' }, '已穿戴贝雷领结套'),
+          textContent: '文艺贝雷套',
+          onClick: () => saveSettings({ hat: 'a', glasses: 'none', neck: 'a', clothes: 'none', socks: 'none' }, '已穿戴文艺贝雷套'),
         }),
         el('button', {
           type: 'button',
           className: 'btn-secondary',
-          textContent: '金框眼镜 + 围巾',
-          onClick: () => saveSettings({ hat: 'b', neck: 'b' }, '已穿戴眼镜围巾套'),
+          textContent: '学院毛衣套',
+          onClick: () => saveSettings({ hat: 'none', glasses: 'a', neck: 'b', clothes: 'a', socks: 'a' }, '已穿戴学院毛衣套'),
+        }),
+        el('button', {
+          type: 'button',
+          className: 'btn-secondary',
+          textContent: '小国王披风套',
+          onClick: () => saveSettings({ hat: 'b', glasses: 'none', neck: 'none', clothes: 'b', socks: 'b' }, '已穿戴小国王披风套'),
         }),
         el('button', {
           type: 'button',
           className: 'btn-secondary',
           textContent: '清空配饰',
-          onClick: () => saveSettings({ hat: 'none', neck: 'none' }, '已清空配饰'),
+          onClick: () => saveSettings({ hat: 'none', glasses: 'none', neck: 'none', clothes: 'none', socks: 'none' }, '已清空配饰'),
         }),
       ]),
       el('div', { className: 'two-col-controls' }, [
-        el('div', {}, [
-          el('div', { className: 'section-note', style: 'margin-bottom:6px', textContent: '头饰' }),
-          el('div', { className: 'pill-row' }, [
-            ['none', '无'],
-            ['a', '红贝雷帽'],
-            ['b', '金框眼镜'],
-          ].map(([id, label]) => el('button', {
-            type: 'button',
-            className: `pill-btn${settings.hat === id ? ' active' : ''}`,
-            textContent: label,
-            onClick: () => saveSettings({ hat: id }),
-          }))),
-        ]),
-        el('div', {}, [
-          el('div', { className: 'section-note', style: 'margin-bottom:6px', textContent: '颈饰' }),
-          el('div', { className: 'pill-row' }, [
-            ['none', '无'],
-            ['a', '粉领结'],
-            ['b', '蓝围巾'],
-          ].map(([id, label]) => el('button', {
-            type: 'button',
-            className: `pill-btn${settings.neck === id ? ' active' : ''}`,
-            textContent: label,
-            onClick: () => saveSettings({ neck: id }),
-          }))),
-        ]),
+        makeSlotControl('头顶帽子', 'hat', [['none', '无'], ['a', '红贝雷帽'], ['b', '小皇冠']]),
+        makeSlotControl('面部眼镜', 'glasses', [['none', '无'], ['a', '金框眼镜'], ['b', '酷墨镜']]),
+        makeSlotControl('颈部配饰', 'neck', [['none', '无'], ['a', '粉领结'], ['b', '蓝围巾']]),
+        makeSlotControl('躯干衣服', 'clothes', [['none', '无'], ['a', '条纹毛衣'], ['b', '小红披风']]),
+        makeSlotControl('四爪袜靴', 'socks', [['none', '无'], ['a', '条纹袜'], ['b', '小黄靴']]),
       ]),
+    ]);
+
+    const exprSection = el('div', { className: 'section-block' }, [
+      el('div', { className: 'section-label' }, [
+        el('span', { textContent: '表情心情' }),
+        el('span', { className: 'section-note', textContent: '独立叠加层，不打断走跑坐睡动作' }),
+      ]),
+      el('div', { className: 'pill-row' }, EXPRESSION_LIST.map((e) =>
+        el('button', {
+          type: 'button',
+          className: `pill-btn${settings.expr === e.id ? ' active' : ''}`,
+          textContent: e.label,
+          onClick: () => saveSettings({ expr: e.id }, `表情：${e.label}`),
+        }),
+      )),
     ]);
 
     const sizeSection = el('div', { className: 'section-block', style: 'margin-bottom:0' }, [
@@ -436,6 +468,7 @@ export async function mountPanel() {
       ]),
       coatSection,
       presetRow,
+      exprSection,
       sizeSection,
     ]);
   }
@@ -607,7 +640,7 @@ export async function mountPanel() {
         sim.x += dx * f;
         sim.y += dy * f;
         sim.gait = action === 'run' ? 1.6 : 1.1;
-        sim.phase = (sim.phase + dt * sim.gait / (action === 'run' ? 0.36 : 0.62)) % 1;
+        sim.phase = (sim.phase + dt * sim.gait / (action === 'run' ? 0.42 : 0.62)) % 1;
       } else {
         action = 'idle';
         sim.phase = (sim.phase + dt / 4.0) % 1;
@@ -640,15 +673,27 @@ export async function mountPanel() {
       yarnLine.style.opacity = '0';
     }
 
+    const headTarget = (sim.yarnDragging || sim.hoverActive) ? Math.atan2((sim.yarnDragging ? sim.yarnY : sim.hoverY) - sim.y, (sim.yarnDragging ? sim.yarnX : sim.hoverX) - sim.x) : sim.heading;
+    const hWrap = (a) => { while (a > Math.PI) a -= Math.PI * 2; while (a < -Math.PI) a += Math.PI * 2; return a; };
+    sim.headHeading += hWrap(headTarget - sim.headHeading) * (1 - Math.exp(-16 * dt));
+    const headYaw = sim.forcedAction && ['roll', 'fall'].includes(sim.forcedAction)
+      ? 0
+      : Math.max(-0.52, Math.min(0.52, hWrap(sim.headHeading - sim.heading)));
+
     sdf.draw({
       action,
       heading: sim.heading,
+      headYaw,
       phase: sim.phase,
       gait: sim.gait,
       rollDir: sim.rollDir,
       coat: settings.coat,
+      expr: settings.expr === 'auto' ? '' : settings.expr,
       hat: settings.hat,
+      glasses: settings.glasses,
       neck: settings.neck,
+      clothes: settings.clothes,
+      socks: settings.socks,
       fixed: !native && qs.has('action'),
     });
   }

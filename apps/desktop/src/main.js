@@ -29,6 +29,8 @@ function bootPet() {
     action: 'idle',
     direction: 6,
     heading: 2.25,
+    headYaw: 0,
+    expr: '',
     phase: 0,
     gait: 1,
     rollDir: 1,
@@ -38,22 +40,34 @@ function bootPet() {
     opacity: 1,
     fixed,
     hat: 'none',
+    glasses: 'none',
     neck: 'none',
+    clothes: 'none',
+    socks: 'none',
     drag: false,
     park: false,
   };
 
   if (fixed) {
     const headingParam = q.has('heading') ? Number(q.get('heading')) : undefined;
+    const headYawParam = q.has('headYaw') ? Number(q.get('headYaw')) : 0;
     state = {
       ...state,
       action: actions.includes(q.get('action')) ? q.get('action') : 'idle',
       direction: Math.max(0, Math.min(7, Number(q.get('dir')) || 6)),
       heading: Number.isFinite(headingParam) ? headingParam : undefined,
+      headYaw: Number.isFinite(headYawParam) ? headYawParam : 0,
+      expr: q.get('expr') || '',
       phase: Math.max(0, Math.min(0.9999, Number(q.get('phase')) || 0)),
       rollDir: Number(q.get('rollDir')) < 0 ? -1 : 1,
+      clothSway: q.has('clothSway') && Number.isFinite(Number(q.get('clothSway')))
+        ? Number(q.get('clothSway'))
+        : undefined,
       hat: ['a', 'b'].includes(q.get('hat')) ? q.get('hat') : 'none',
+      glasses: ['a', 'b'].includes(q.get('glasses')) ? q.get('glasses') : 'none',
       neck: ['a', 'b'].includes(q.get('neck')) ? q.get('neck') : 'none',
+      clothes: ['a', 'b'].includes(q.get('clothes')) ? q.get('clothes') : 'none',
+      socks: ['a', 'b'].includes(q.get('socks')) ? q.get('socks') : 'none',
       coat: ['black', 'orange', 'tuxedo', 'white', 'calico'].includes(q.get('coat'))
         ? q.get('coat')
         : 'black',
@@ -88,12 +102,17 @@ function bootPet() {
       state.action,
       state.direction,
       state.heading,
+      state.headYaw,
+      state.expr,
       state.phase,
       state.gait,
       state.rollDir,
       state.coat,
       state.hat,
+      state.glasses,
       state.neck,
+      state.clothes,
+      state.socks,
       state.visible,
     ].join('|');
     if (oldKey !== key) {

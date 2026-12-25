@@ -405,14 +405,14 @@ input:focus-visible {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 14px;
-  padding: 14px 16px;
-  margin-bottom: 12px;
+  padding: 11px 14px;
+  margin-bottom: 10px;
 }
 
 .section-label {
   font-size: 13px;
   font-weight: 700;
-  margin: 0 0 10px;
+  margin: 0 0 8px;
   color: var(--ink);
   display: flex;
   align-items: center;
@@ -435,7 +435,7 @@ input:focus-visible {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   padding: 10px 6px;
   border-radius: 12px;
   border: 1px solid var(--line);
@@ -444,6 +444,13 @@ input:focus-visible {
   font-size: 12px;
   font-weight: 600;
   transition: border-color 120ms ease, background 120ms ease;
+}
+
+.coat-trait {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  line-height: 1.1;
 }
 
 .coat-card:hover {
@@ -495,7 +502,7 @@ input:focus-visible {
 .two-col-controls {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: 8px 12px;
 }
 
 .volume-row {
