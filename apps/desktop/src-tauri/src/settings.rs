@@ -1,6 +1,11 @@
+use popurrs_core::Action;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
+
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -18,6 +23,20 @@ pub struct Settings {
     pub neck: String,
     pub clothes: String,
     pub socks: String,
+    pub idle_pace: String,
+    pub follow_distance: String,
+    pub laser_dot: String,
+    pub active_toy: String,
+    pub eye_color: String,
+    pub glow_rim: bool,
+    #[serde(default = "default_true")]
+    pub sfx_meow: bool,
+    #[serde(default = "default_true")]
+    pub sfx_click: bool,
+    #[serde(default = "default_true")]
+    pub sfx_mood: bool,
+    #[serde(default = "default_true")]
+    pub sfx_motion: bool,
     pub volume: u8,
 }
 
@@ -37,12 +56,48 @@ impl Default for Settings {
             neck: "none".into(),
             clothes: "none".into(),
             socks: "none".into(),
+            idle_pace: "normal".into(),
+            follow_distance: "normal".into(),
+            laser_dot: "none".into(),
+            active_toy: "none".into(),
+            eye_color: "auto".into(),
+            glow_rim: false,
+            sfx_meow: true,
+            sfx_click: true,
+            sfx_mood: true,
+            sfx_motion: true,
             volume: 85,
         }
     }
 }
 
 impl Settings {
+    pub fn sound_enabled_for(&self, action: Action) -> bool {
+        match action {
+            Action::Meow => self.sfx_meow,
+            Action::Left | Action::Right | Action::Both | Action::Pounce => self.sfx_click,
+            Action::Purr | Action::Fall | Action::Wake | Action::Feed | Action::Groom | Action::Drool => self.sfx_mood,
+            Action::Roll | Action::Stretch => self.sfx_motion,
+            _ => true,
+        }
+    }
+
+    pub fn idle_scale(&self) -> f64 {
+        match self.idle_pace.as_str() {
+            "fast" => 0.65,
+            "slow" => 1.85,
+            _ => 1.0,
+        }
+    }
+
+    pub fn follow_scale(&self) -> f64 {
+        match self.follow_distance.as_str() {
+            "close" => 0.72,
+            "far" => 1.48,
+            _ => 1.0,
+        }
+    }
+
     pub fn sanitize(&mut self) {
         self.size = match self.size {
             96 | 128 | 160 => self.size,
@@ -72,6 +127,28 @@ impl Settings {
                 _ => "none".into(),
             };
         }
+        self.idle_pace = match self.idle_pace.as_str() {
+            "fast" | "normal" | "slow" => self.idle_pace.clone(),
+            _ => "normal".into(),
+        };
+        self.follow_distance = match self.follow_distance.as_str() {
+            "close" | "normal" | "far" => self.follow_distance.clone(),
+            _ => "normal".into(),
+        };
+        self.laser_dot = match self.laser_dot.as_str() {
+            "none" | "red" | "green" | "amber" => self.laser_dot.clone(),
+            _ => "none".into(),
+        };
+        self.active_toy = match self.active_toy.as_str() {
+            "none" | "laser" | "fish" => self.active_toy.clone(),
+            _ => "none".into(),
+        };
+        self.eye_color = match self.eye_color.as_str() {
+            "auto" | "gold" | "green" | "blue" | "pink" | "violet" | "odd" => {
+                self.eye_color.clone()
+            }
+            _ => "auto".into(),
+        };
     }
 
     pub fn load(path: &Path) -> Self {
@@ -121,6 +198,16 @@ mod tests {
             neck: "b".into(),
             clothes: "a".into(),
             socks: "b".into(),
+            idle_pace: "slow".into(),
+            follow_distance: "far".into(),
+            laser_dot: "red".into(),
+            active_toy: "laser".into(),
+            eye_color: "odd".into(),
+            glow_rim: true,
+            sfx_meow: true,
+            sfx_click: false,
+            sfx_mood: true,
+            sfx_motion: false,
             volume: 42,
         };
         original.save(&path).expect("save should succeed");
@@ -142,6 +229,11 @@ mod tests {
             neck: "nope".into(),
             clothes: "nope".into(),
             socks: "nope".into(),
+            idle_pace: "warp".into(),
+            follow_distance: "moon".into(),
+            laser_dot: "ultraviolet".into(),
+            active_toy: "laser_cannon".into(),
+            eye_color: "rainbow".into(),
             ..Settings::default()
         };
         s.sanitize();
@@ -154,18 +246,33 @@ mod tests {
         assert_eq!(s.neck, "none");
         assert_eq!(s.clothes, "none");
         assert_eq!(s.socks, "none");
+        assert_eq!(s.idle_pace, "normal");
+        assert_eq!(s.follow_distance, "normal");
+        assert_eq!(s.laser_dot, "none");
+        assert_eq!(s.active_toy, "none");
+        assert_eq!(s.eye_color, "auto");
 
         s.size = 64;
         s.coat = "calico".into();
         s.expr = "curious".into();
         s.clothes = "a".into();
         s.socks = "b".into();
+        s.idle_pace = "fast".into();
+        s.follow_distance = "close".into();
+        s.laser_dot = "green".into();
+        s.active_toy = "fish".into();
+        s.eye_color = "violet".into();
         s.sanitize();
         assert_eq!(s.size, 96);
         assert_eq!(s.coat, "calico");
         assert_eq!(s.expr, "curious");
         assert_eq!(s.clothes, "a");
         assert_eq!(s.socks, "b");
+        assert_eq!(s.idle_pace, "fast");
+        assert_eq!(s.follow_distance, "close");
+        assert_eq!(s.laser_dot, "green");
+        assert_eq!(s.active_toy, "fish");
+        assert_eq!(s.eye_color, "violet");
     }
 
     #[test]
@@ -178,7 +285,34 @@ mod tests {
         assert_eq!(parsed.glasses, "none");
         assert_eq!(parsed.clothes, "none");
         assert_eq!(parsed.socks, "none");
+        assert_eq!(parsed.idle_pace, "normal");
+        assert_eq!(parsed.follow_distance, "normal");
+        assert_eq!(parsed.laser_dot, "none");
+        assert_eq!(parsed.active_toy, "none");
+        assert_eq!(parsed.eye_color, "auto");
+        assert!(!parsed.glow_rim);
+        assert!(parsed.sfx_meow && parsed.sfx_click && parsed.sfx_mood && parsed.sfx_motion);
         assert_eq!(parsed.size, 128);
         assert_eq!(parsed.volume, 70);
+    }
+
+    #[test]
+    fn sound_enabled_for_respects_category_toggles() {
+        let s = Settings {
+            sfx_meow: true,
+            sfx_click: false,
+            sfx_mood: false,
+            sfx_motion: true,
+            ..Settings::default()
+        };
+        assert!(s.sound_enabled_for(Action::Meow));
+        assert!(!s.sound_enabled_for(Action::Left));
+        assert!(!s.sound_enabled_for(Action::Right));
+        assert!(!s.sound_enabled_for(Action::Both));
+        assert!(!s.sound_enabled_for(Action::Purr));
+        assert!(!s.sound_enabled_for(Action::Fall));
+        assert!(!s.sound_enabled_for(Action::Feed));
+        assert!(s.sound_enabled_for(Action::Roll));
+        assert!(s.sound_enabled_for(Action::Stretch));
     }
 }

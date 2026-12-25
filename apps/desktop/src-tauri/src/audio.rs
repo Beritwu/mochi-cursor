@@ -4,9 +4,13 @@ const COOLDOWN_MS: u64 = 160;
 fn sound_bytes(action: &str) -> Option<&'static [u8]> {
     match action {
         "both" => Some(include_bytes!("../../../../assets/both.wav")),
+        "drool" => Some(include_bytes!("../../../../assets/purr.wav")),
         "fall" => Some(include_bytes!("../../../../assets/fall.wav")),
+        "feed" => Some(include_bytes!("../../../../assets/purr.wav")),
+        "groom" => Some(include_bytes!("../../../../assets/purr.wav")),
         "left" => Some(include_bytes!("../../../../assets/left.wav")),
         "meow" => Some(include_bytes!("../../../../assets/meow.wav")),
+        "pounce" => Some(include_bytes!("../../../../assets/both.wav")),
         "purr" => Some(include_bytes!("../../../../assets/purr.wav")),
         "right" => Some(include_bytes!("../../../../assets/right.wav")),
         "roll" => Some(include_bytes!("../../../../assets/roll.wav")),

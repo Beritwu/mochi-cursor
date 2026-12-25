@@ -2,8 +2,14 @@ import './panel.css';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { SdfCat } from './sdf-cat.js';
+import { drawDetailedFish } from './fish-art.js';
 
 const ACTIONS = [
+  { id: 'feed', name: '投喂小鱼干', tag: '互动', hint: '长按左键放鱼干：近处扑吃，远处闻味冲吃，吃完舔嘴洗脸', dur: 4400 },
+  { id: 'groom', name: '舔毛洗脸', tag: '互动', hint: '发呆坐下片刻也会自动舔毛洗脸；舔湿右爪→绕耳擦脸→再舔再擦，惬意理毛', dur: 2800 },
+  { id: 'pounce', name: '激光扑抓', tag: '互动', hint: '切到逗猫激光后长按左键移动，停下时猫咪蹲身猛扑', dur: 650 },
+  { id: 'sniff', name: '闻味寻鱼', tag: '互动', hint: '小鱼干放远时，猫咪低头左右闻味沿气味小跑找过去', dur: 1450 },
+  { id: 'drool', name: '星星眼流口水', tag: '互动', hint: '闻到小鱼干靠近时双眼变金星、冒口水准备开吃', dur: 1050 },
   { id: 'meow', name: '调音量喵叫', tag: '音量', hint: '按键盘音量键、静音键，或拖动系统音量条', dur: 1250 },
   { id: 'purr', name: '轻晃呼噜', tag: '抚摸', hint: '正常速度左右轻晃鼠标约 4 下，冒爱心', dur: 1400 },
   { id: 'fall', name: '猛晃晕倒', tag: '摇晃', hint: '快速用力左右猛晃鼠标约 4 下，冒星星', dur: 1550 },
@@ -44,6 +50,16 @@ const EXPRESSION_LIST = [
   { id: 'cuddly', label: '撒娇' },
 ];
 
+const EYE_COLOR_LIST = [
+  { id: 'auto', label: '跟随品种' },
+  { id: 'gold', label: '琥珀金' },
+  { id: 'green', label: '翡翠绿' },
+  { id: 'blue', label: '晴空蓝' },
+  { id: 'pink', label: '樱花粉' },
+  { id: 'violet', label: '冰晶紫' },
+  { id: 'odd', label: '蓝金异瞳' },
+];
+
 const DEFAULT_SETTINGS = {
   visible: true,
   quiet: false,
@@ -58,6 +74,16 @@ const DEFAULT_SETTINGS = {
   neck: 'none',
   clothes: 'none',
   socks: 'none',
+  idlePace: 'normal',
+  followDistance: 'normal',
+  laserDot: 'red',
+  activeToy: 'none',
+  eyeColor: 'auto',
+  glowRim: false,
+  sfxMeow: true,
+  sfxClick: true,
+  sfxMood: true,
+  sfxMotion: true,
   volume: 85,
 };
 
@@ -69,6 +95,15 @@ function sanitizeLocal(raw) {
   if (!EXPRESSION_LIST.some((e) => e.id === s.expr)) s.expr = 'auto';
   for (const k of ['hat', 'glasses', 'neck', 'clothes', 'socks']) {
     if (!['none', 'a', 'b'].includes(s[k])) s[k] = 'none';
+  }
+  if (!['fast', 'normal', 'slow'].includes(s.idlePace)) s.idlePace = 'normal';
+  if (!['close', 'normal', 'far'].includes(s.followDistance)) s.followDistance = 'normal';
+  if (!['none', 'red', 'green', 'amber'].includes(s.laserDot)) s.laserDot = 'red';
+  if (!['none', 'laser', 'fish'].includes(s.activeToy)) s.activeToy = 'none';
+  if (!EYE_COLOR_LIST.some((e) => e.id === s.eyeColor)) s.eyeColor = 'auto';
+  s.glowRim = Boolean(s.glowRim);
+  for (const k of ['sfxMeow', 'sfxClick', 'sfxMood', 'sfxMotion']) {
+    s[k] = raw && Object.prototype.hasOwnProperty.call(raw, k) ? Boolean(raw[k]) : true;
   }
   return s;
 }
@@ -184,17 +219,31 @@ export async function mountPanel() {
   const yarnBall = el('div', { className: 'yarn-ball', title: '拖动毛线球逗猫' }, [yarnIcon()]);
   stageCard.appendChild(yarnBall);
 
+  const stageProp = el('canvas', {
+    width: 128,
+    height: 128,
+    style: 'position:absolute;width:64px;height:64px;margin:-32px 0 0 -32px;pointer-events:none;display:none;z-index:5;',
+  });
+  const stagePropCtx = stageProp.getContext('2d');
+  stageCard.appendChild(stageProp);
+
   const statusTitle = el('div', { className: 'stage-status-title' });
   const statusSub = el('div', { className: 'stage-status-sub' });
+  const feedBtn = el('button', {
+    className: 'btn-secondary',
+    type: 'button',
+    textContent: '喂小鱼干',
+    onClick: () => triggerPreview('feed', true),
+  });
   const meowBtn = el('button', {
     className: 'btn-amber',
     type: 'button',
-    textContent: '喵一声试听',
+    textContent: '喵一声',
     onClick: () => triggerPreview('meow'),
   });
   const stageFooter = el('div', { className: 'stage-footer' }, [
     el('div', { className: 'stage-status' }, [statusTitle, statusSub]),
-    meowBtn,
+    el('div', { style: 'display:flex;gap:6px;flex-shrink:0' }, [feedBtn, meowBtn]),
   ]);
 
   const stageCol = el('div', { className: 'stage-col' }, [stageCard, stageFooter]);
@@ -218,6 +267,11 @@ export async function mountPanel() {
     hoverActive: false,
     hoverX: 150,
     hoverY: 205,
+    winPtrActive: false,
+    winPtrX: 150,
+    winPtrY: 205,
+    leftHeld: false,
+    fish: null,
     forcedAction: null,
     forcedUntil: 0,
   };
@@ -236,6 +290,8 @@ export async function mountPanel() {
     sim.phase = 0;
     if (['meow', 'purr', 'sit', 'load', 'both'].includes(meta.id)) sim.heading = 1.85;
     if (meta.id === 'walk' || meta.id === 'run' || meta.id === 'stretch') sim.heading = 0.28;
+    if (meta.id === 'groom') sim.heading = 1.24;
+    if (meta.id === 'feed') sim.heading = 0.94;
     if (meta.id === 'fall') sim.heading = 2.65;
     updateActionCaption(meta.id);
     if (activeTab === 'actions') renderRightPane();
@@ -294,13 +350,46 @@ export async function mountPanel() {
   stageCard.addEventListener('pointerleave', () => {
     sim.hoverActive = false;
   });
+  window.addEventListener('pointermove', (ev) => {
+    const rect = stageCard.getBoundingClientRect();
+    sim.winPtrActive = true;
+    sim.winPtrX = ev.clientX - rect.left;
+    sim.winPtrY = ev.clientY - rect.top;
+  });
+  document.addEventListener('mouseleave', () => {
+    sim.winPtrActive = false;
+  });
   stageCard.addEventListener('pointerdown', (ev) => {
     if (ev.target === yarnBall || yarnBall.contains(ev.target)) return;
-    if (ev.button === 0) triggerPreview('left', false);
-    else if (ev.button === 1) {
+    if (ev.button === 0) {
+      sim.leftHeld = true;
+      const pt = localPoint(ev);
+      if (settings.activeToy === 'fish') {
+        const d = Math.hypot(pt.x - sim.x, pt.y - sim.y);
+        sim.fish = {
+          x: pt.x,
+          y: pt.y,
+          stage: d < 120 ? 'pounce' : 'sniff',
+          t: 0,
+        };
+        sim.forcedAction = null;
+        return;
+      }
+      if (settings.activeToy === 'laser') {
+        sim.hoverActive = true;
+        sim.hoverX = pt.x;
+        sim.hoverY = pt.y;
+        sim.forcedAction = null;
+        return;
+      }
+      triggerPreview('left', false);
+    } else if (ev.button === 1) {
       ev.preventDefault();
       triggerPreview('both', false);
     } else if (ev.button === 2) triggerPreview('right', false);
+  });
+  window.addEventListener('pointerup', (ev) => {
+    if (ev.button === 0) sim.leftHeld = false;
   });
   stageCard.addEventListener('contextmenu', (ev) => ev.preventDefault());
   stageCard.addEventListener('wheel', (ev) => {
@@ -341,7 +430,7 @@ export async function mountPanel() {
   function renderActionsTab() {
     return el('div', {}, [
       el('div', { className: 'pane-head' }, [
-        el('h2', { className: 'pane-title', textContent: '16 项互动动作图鉴' }),
+        el('h2', { className: 'pane-title', textContent: '21 项互动动作图鉴' }),
         el('p', { className: 'pane-desc', textContent: '点任意卡片，左侧预览台和桌面猫咪会一起演示给你看。' }),
       ]),
       el('div', { className: 'action-grid' }, ACTIONS.map((a) =>
@@ -444,6 +533,29 @@ export async function mountPanel() {
       )),
     ]);
 
+    const eyeGlowSection = el('div', { className: 'section-block' }, [
+      el('div', { className: 'section-label' }, [
+        el('span', { textContent: '瞳色与夜光' }),
+        el('span', { className: 'section-note', textContent: '支持异瞳与深色桌面微光边' }),
+      ]),
+      el('div', { className: 'pill-row', style: 'margin-bottom:8px' }, EYE_COLOR_LIST.map((e) =>
+        el('button', {
+          type: 'button',
+          className: `pill-btn${settings.eyeColor === e.id ? ' active' : ''}`,
+          textContent: e.label,
+          onClick: () => saveSettings({ eyeColor: e.id }, `瞳色：${e.label}`),
+        }),
+      )),
+      el('div', { className: 'pill-row' }, [
+        el('button', {
+          type: 'button',
+          className: `pill-btn${settings.glowRim ? ' active' : ''}`,
+          textContent: settings.glowRim ? '夜光微光边：已开启' : '夜光微光边：关闭',
+          onClick: () => saveSettings({ glowRim: !settings.glowRim }, settings.glowRim ? '已关闭夜光描边' : '已开启夜光描边'),
+        }),
+      ]),
+    ]);
+
     const sizeSection = el('div', { className: 'section-block', style: 'margin-bottom:0' }, [
       el('div', { className: 'section-label' }, [
         el('span', { textContent: '桌宠大小' }),
@@ -468,6 +580,7 @@ export async function mountPanel() {
       ]),
       coatSection,
       presetRow,
+      eyeGlowSection,
       exprSection,
       sizeSection,
     ]);
@@ -507,12 +620,24 @@ export async function mountPanel() {
       saveSettings({ volume: Number(slider.value) }, Number(slider.value) === 0 ? '已静音' : `音量已设为 ${slider.value}%`);
     });
 
+    const sfxChips = [
+      ['sfxMeow', '调音量喵叫'],
+      ['sfxClick', '拍爪点击'],
+      ['sfxMood', '呼噜与喂食'],
+      ['sfxMotion', '滚轮与拖拽'],
+    ].map(([key, label]) => el('button', {
+      type: 'button',
+      className: `pill-btn${settings[key] ? ' active' : ''}`,
+      textContent: label,
+      onClick: () => saveSettings({ [key]: !settings[key] }, `${label}：${settings[key] ? '已静音' : '已开启'}`),
+    }));
+
     const soundBlock = el('div', { className: 'section-block' }, [
       el('div', { className: 'section-label' }, [
-        el('span', { textContent: '本地提示音音量' }),
+        el('span', { textContent: '本地提示音音量与分项开关' }),
         el('span', { className: 'section-note', textContent: '调成 0% 可完全静音' }),
       ]),
-      el('div', { className: 'volume-row' }, [
+      el('div', { className: 'volume-row', style: 'margin-bottom:10px' }, [
         slider,
         volText,
         el('button', {
@@ -521,6 +646,81 @@ export async function mountPanel() {
           textContent: '试听',
           onClick: () => triggerPreview('meow', true),
         }),
+      ]),
+      el('div', { className: 'pill-row' }, sfxChips),
+    ]);
+
+    const toyBlock = el('div', { className: 'section-block' }, [
+      el('div', { className: 'section-label' }, [
+        el('span', { textContent: '互动道具（激光 / 小鱼干）' }),
+        el('span', { className: 'section-note', textContent: '长按右键 + 滚轮快速切换，左键长按交互' }),
+      ]),
+      el('div', { style: 'display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px' }, [
+        el('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:nowrap' }, [
+          el('span', { className: 'section-note', textContent: '当前道具' }),
+          el('div', { className: 'pill-row' }, [
+            ['none', '跟随'],
+            ['laser', '逗猫激光'],
+            ['fish', '小鱼干'],
+          ].map(([id, label]) => el('button', {
+            type: 'button',
+            className: `pill-btn${settings.activeToy === id ? ' active' : ''}`,
+            textContent: label,
+            onClick: () => saveSettings({ activeToy: id }, `已切换道具：${label}`),
+          }))),
+        ]),
+        el('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:nowrap' }, [
+          el('span', { className: 'section-note', textContent: '光斑' }),
+          el('div', { className: 'pill-row' }, [
+            ['red', '红'],
+            ['green', '绿'],
+            ['amber', '黄'],
+          ].map(([id, label]) => el('button', {
+            type: 'button',
+            className: `pill-btn${(settings.laserDot === 'none' ? 'red' : settings.laserDot) === id ? ' active' : ''}`,
+            textContent: label,
+            onClick: () => saveSettings({ laserDot: id }, `激光颜色：${label}光`),
+          }))),
+        ]),
+      ]),
+      el('div', {
+        className: 'section-note',
+        textContent: '用法：桌面任意位置长按右键并滚动滚轮切换道具；切到激光后长按左键引猫追赶、停下会扑；切到小鱼干后长按左键放下，远了会闻味 → 星星眼流口水 → 冲吃。',
+      }),
+    ]);
+
+    const behaviorBlock = el('div', { className: 'section-block' }, [
+      el('div', { className: 'section-label' }, [
+        el('span', { textContent: '行为与休息节奏' }),
+        el('span', { className: 'section-note', textContent: '跟随距离与发呆节奏' }),
+      ]),
+      el('div', { className: 'two-col-controls' }, [
+        el('div', {}, [
+          el('div', { className: 'section-note', style: 'margin-bottom:4px', textContent: '跟随距离' }),
+          el('div', { className: 'pill-row' }, [
+            ['close', '贴近'],
+            ['normal', '标准'],
+            ['far', '稍远'],
+          ].map(([id, label]) => el('button', {
+            type: 'button',
+            className: `pill-btn${settings.followDistance === id ? ' active' : ''}`,
+            textContent: label,
+            onClick: () => saveSettings({ followDistance: id }, `跟随距离：${label}`),
+          }))),
+        ]),
+        el('div', {}, [
+          el('div', { className: 'section-note', style: 'margin-bottom:4px', textContent: '发呆休息节奏' }),
+          el('div', { className: 'pill-row' }, [
+            ['fast', '偏快'],
+            ['normal', '标准'],
+            ['slow', '偏慢'],
+          ].map(([id, label]) => el('button', {
+            type: 'button',
+            className: `pill-btn${settings.idlePace === id ? ' active' : ''}`,
+            textContent: label,
+            onClick: () => saveSettings({ idlePace: id }, `休息节奏：${label}`),
+          }))),
+        ]),
       ]),
     ]);
 
@@ -540,9 +740,9 @@ export async function mountPanel() {
         ),
         makeToggleRow(
           '专注模式',
-          '开启后全程静音、不追鼠标，猫咪会安静趴在当前窗口顶边打盹睡觉',
+          '全程静音、不追鼠标；趴在当前窗口或全屏顶边安静陪伴，眼睛会温柔跟随指针移动',
           settings.quiet,
-          () => saveSettings({ quiet: !settings.quiet }, settings.quiet ? '已退出专注模式' : '已开启专注模式（猫咪已趴在窗边睡觉）'),
+          () => saveSettings({ quiet: !settings.quiet }, settings.quiet ? '已退出专注模式' : '已开启专注模式（全屏也可趴顶边陪伴）'),
         ),
         makeToggleRow(
           '开机自动启动',
@@ -564,6 +764,8 @@ export async function mountPanel() {
         el('p', { className: 'pane-desc', textContent: '改动会自动保存，下次启动保持当前设置。' }),
       ]),
       soundBlock,
+      toyBlock,
+      behaviorBlock,
       toggleBlock,
       privacyHint,
     ]);
@@ -609,6 +811,23 @@ export async function mountPanel() {
       const durSec = Math.max(0.45, meta.dur / 1000);
       sim.phase = ((sim.phase + dt / durSec) % 1);
       sim.gait = action === 'run' ? 1.5 : action === 'stretch' ? 1.25 : 1.0;
+      if (action === 'feed' && sim.phase >= 0.45) {
+        sim.heading += (1.24 - sim.heading) * (1 - Math.exp(-8 * dt));
+      }
+    } else if (settings.quiet && !sim.yarnDragging) {
+      action = 'lie';
+      const cx = w * 0.5;
+      const cy = h * 0.48;
+      const dx = cx - sim.x;
+      const dy = cy - sim.y;
+      if (Math.hypot(dx, dy) > 1.5) {
+        const f = 1 - Math.exp(-6.5 * dt);
+        sim.x += dx * f;
+        sim.y += dy * f;
+      }
+      sim.heading += (1.57 - sim.heading) * (1 - Math.exp(-8 * dt));
+      sim.phase = (sim.phase + dt / 2.8) % 1;
+      sim.gait = 1.0;
     } else if (sim.yarnDragging) {
       action = 'stretch';
       targetX = sim.yarnX;
@@ -627,7 +846,64 @@ export async function mountPanel() {
       } else {
         sim.gait = 0;
       }
-    } else if (sim.hoverActive) {
+    } else if (sim.fish && settings.activeToy === 'fish') {
+      const fObj = sim.fish;
+      fObj.t += dt;
+      const dx = fObj.x - sim.x;
+      const dy = fObj.y - sim.y;
+      const d = Math.hypot(dx, dy);
+      if (fObj.stage === 'sniff') {
+        action = 'sniff';
+        sim.gait = 1.05;
+        const side = Math.sin(fObj.t * 4.0) * 18;
+        if (d > 105) {
+          const nx = dx / d;
+          const ny = dy / d;
+          sim.x += (nx * 90 - ny * side) * dt;
+          sim.y += (ny * 90 + nx * side) * dt;
+          sim.heading = Math.atan2(dy, dx);
+        } else {
+          fObj.stage = 'drool';
+          fObj.t = 0;
+        }
+        sim.phase = (sim.phase + dt / 1.45) % 1;
+      } else if (fObj.stage === 'drool') {
+        action = 'drool';
+        sim.heading = Math.sin(Math.atan2(dy, dx)) < 0.45 ? (dx < 0 ? 2.05 : 1.1) : Math.atan2(dy, dx);
+        sim.phase = (sim.phase + dt / 1.05) % 1;
+        if (fObj.t >= 1.05) {
+          fObj.stage = 'run';
+          fObj.t = 0;
+        }
+      } else if (fObj.stage === 'run') {
+        action = 'run';
+        sim.gait = 1.5;
+        if (d > 26) {
+          sim.x += (dx / d) * 240 * dt;
+          sim.y += (dy / d) * 240 * dt;
+          sim.heading = Math.atan2(dy, dx);
+        } else {
+          fObj.stage = 'feed';
+          fObj.t = 0;
+        }
+        sim.phase = (sim.phase + dt * 1.5 / 0.42) % 1;
+      } else if (fObj.stage === 'pounce') {
+        action = 'pounce';
+        sim.heading = Math.atan2(dy, dx);
+        sim.x += dx * Math.min(1, dt * 7);
+        sim.y += dy * Math.min(1, dt * 7);
+        sim.phase = Math.min(0.99, fObj.t / 0.56);
+        if (fObj.t >= 0.56) {
+          fObj.stage = 'feed';
+          fObj.t = 0;
+        }
+      } else {
+        action = 'feed';
+        sim.phase = Math.min(0.99, fObj.t / 4.4);
+        sim.heading = sim.phase >= 0.45 ? 1.24 : (dx < 0 ? 2.20 : 0.94);
+        if (fObj.t >= 4.4) sim.fish = null;
+      }
+    } else if (sim.hoverActive && (settings.activeToy !== 'laser' || sim.leftHeld)) {
       targetX = sim.hoverX;
       targetY = sim.hoverY;
       const dx = targetX - sim.x;
@@ -673,22 +949,69 @@ export async function mountPanel() {
       yarnLine.style.opacity = '0';
     }
 
-    const headTarget = (sim.yarnDragging || sim.hoverActive) ? Math.atan2((sim.yarnDragging ? sim.yarnY : sim.hoverY) - sim.y, (sim.yarnDragging ? sim.yarnX : sim.hoverX) - sim.x) : sim.heading;
+    const focusPreview = settings.quiet && !(sim.forcedAction && now < sim.forcedUntil) && !sim.yarnDragging;
+    const lookDx = focusPreview
+      ? (sim.winPtrActive ? sim.winPtrX - sim.x : 0)
+      : ((sim.yarnDragging || sim.hoverActive) ? ((sim.yarnDragging ? sim.yarnX : sim.hoverX) - sim.x) : 0);
+    const lookDy = focusPreview
+      ? (sim.winPtrActive ? sim.winPtrY - sim.y : 0)
+      : ((sim.yarnDragging || sim.hoverActive) ? ((sim.yarnDragging ? sim.yarnY : sim.hoverY) - sim.y) : 0);
+    const lookDist = Math.hypot(lookDx, lookDy);
+    const eyeLookX = focusPreview
+      ? (sim.winPtrActive ? Math.max(-1, Math.min(1, (lookDx / (Math.abs(lookDx) + 180)) * 1.25)) : 0)
+      : (lookDist > 10 ? Math.max(-1, Math.min(1, lookDx / 120)) : 0);
+    const eyeLookY = focusPreview
+      ? (sim.winPtrActive ? Math.max(-1, Math.min(1, (lookDy / (Math.abs(lookDy) + 180)) * 1.25)) : 0)
+      : (lookDist > 10 ? Math.max(-1, Math.min(1, lookDy / 120)) : 0);
+
+    const headTarget = focusPreview
+      ? (sim.heading - eyeLookX * 0.56)
+      : ((sim.yarnDragging || sim.hoverActive)
+          ? Math.atan2((sim.yarnDragging ? sim.yarnY : sim.hoverY) - sim.y, (sim.yarnDragging ? sim.yarnX : sim.hoverX) - sim.x)
+          : sim.heading);
     const hWrap = (a) => { while (a > Math.PI) a -= Math.PI * 2; while (a < -Math.PI) a += Math.PI * 2; return a; };
     sim.headHeading += hWrap(headTarget - sim.headHeading) * (1 - Math.exp(-16 * dt));
     const headYaw = sim.forcedAction && ['roll', 'fall'].includes(sim.forcedAction)
       ? 0
-      : Math.max(-0.52, Math.min(0.52, hWrap(sim.headHeading - sim.heading)));
+      : Math.max(focusPreview ? -0.56 : -0.52, Math.min(focusPreview ? 0.56 : 0.52, hWrap(sim.headHeading - sim.heading)));
 
+    const inlineLaser = settings.activeToy === 'laser' && sim.leftHeld && sim.hoverActive;
+    if (sim.fish && settings.activeToy === 'fish' && !(sim.fish.stage === 'feed' && sim.phase >= 0.45)) {
+      stageProp.style.display = 'block';
+      stageProp.style.left = `${sim.fish.x.toFixed(1)}px`;
+      stageProp.style.top = `${sim.fish.y.toFixed(1)}px`;
+      stagePropCtx.clearRect(0, 0, stageProp.width, stageProp.height);
+      const bite = sim.fish.stage === 'feed' ? Math.max(0, Math.min(1, (sim.phase - 0.10) / 0.34)) : 0;
+      drawDetailedFish(stagePropCtx, {
+        x: 64,
+        y: 68,
+        scale: 1.55,
+        bite,
+        timeSec: now * 0.001,
+        showAroma: true,
+        showCrumbs: true,
+      });
+    } else {
+      stageProp.style.display = 'none';
+    }
     sdf.draw({
       action,
       heading: sim.heading,
       headYaw,
+      eyeLookX,
+      eyeLookY,
+      cursorDx: Math.max(-0.8, Math.min(0.8, lookDx / 90)),
+      cursorDy: Math.max(-0.8, Math.min(0.8, lookDy / 90)),
       phase: sim.phase,
       gait: sim.gait,
       rollDir: sim.rollDir,
       coat: settings.coat,
       expr: settings.expr === 'auto' ? '' : settings.expr,
+      eyeColor: settings.eyeColor,
+      glowRim: settings.glowRim,
+      laserDot: inlineLaser ? (settings.laserDot === 'none' ? 'red' : settings.laserDot) : 'none',
+      inlineLaser,
+      activeToy: settings.activeToy,
       hat: settings.hat,
       glasses: settings.glasses,
       neck: settings.neck,

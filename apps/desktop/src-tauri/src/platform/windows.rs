@@ -69,6 +69,7 @@ struct HookState {
     last_rehook_tick: AtomicU32,
     last_fg_hwnd: AtomicIsize,
     self_hwnd: AtomicIsize,
+    toy_hwnd: AtomicIsize,
     events: Mutex<VecDeque<InputEvent>>,
 }
 
@@ -83,6 +84,7 @@ impl HookState {
             last_rehook_tick: AtomicU32::new(now),
             last_fg_hwnd: AtomicIsize::new(0),
             self_hwnd: AtomicIsize::new(self_hwnd),
+            toy_hwnd: AtomicIsize::new(0),
             events: Mutex::new(VecDeque::with_capacity(32)),
         }
     }
@@ -301,7 +303,7 @@ fn is_loading_cursor(wait_cursor: isize, busy_cursor: isize) -> bool {
     }
 }
 
-fn is_fullscreen_active(self_hwnd: isize, cursor_x: i32, cursor_y: i32) -> bool {
+fn is_fullscreen_active(self_hwnd: isize, toy_hwnd: isize, cursor_x: i32, cursor_y: i32) -> bool {
     unsafe {
         match SHQueryUserNotificationState() {
             Ok(QUNS_RUNNING_D3D_FULL_SCREEN) | Ok(QUNS_PRESENTATION_MODE) => return true,
@@ -312,6 +314,7 @@ fn is_fullscreen_active(self_hwnd: isize, cursor_x: i32, cursor_y: i32) -> bool 
         let fg = GetForegroundWindow();
         if fg.0.is_null()
             || fg.0 as isize == self_hwnd
+            || (toy_hwnd != 0 && fg.0 as isize == toy_hwnd)
             || IsIconic(fg).as_bool()
             || !IsWindowVisible(fg).as_bool()
         {
@@ -470,6 +473,7 @@ impl PlatformMonitor {
             let st_shared = status_shared.clone();
             let st_cursor = status_cursor.clone();
             let st_stop = status_stop.clone();
+            let st_state = state.clone();
             status_thread = Some(thread::spawn(move || {
                 let (wait_cursor, busy_cursor) = unsafe {
                     let w = LoadCursorW(None, IDC_WAIT).map(|h| h.0 as isize).unwrap_or(0);
@@ -493,7 +497,12 @@ impl PlatformMonitor {
                     let cx = (packed >> 32) as u32 as i32;
                     let cy = packed as u32 as i32;
                     cached.loading_cursor = is_loading_cursor(wait_cursor, busy_cursor);
-                    cached.fullscreen = is_fullscreen_active(self_hwnd, cx, cy);
+                    cached.fullscreen = is_fullscreen_active(
+                        self_hwnd,
+                        st_state.toy_hwnd.load(Ordering::Relaxed),
+                        cx,
+                        cy,
+                    );
                     cached.typing_ghost = is_typing_ghost();
                     if let Ok(mut guard) = st_shared.lock() {
                         *guard = cached;
@@ -590,8 +599,26 @@ impl PlatformMonitor {
         }
     }
 
-    pub fn move_window_fast(&self, x: i32, y: i32) -> bool {
-        let raw = self.state.self_hwnd.load(Ordering::Relaxed);
+    pub fn set_toy_hwnd(&self, hwnd: isize) {
+        self.state.toy_hwnd.store(hwnd, Ordering::Relaxed);
+        if self.enabled && hwnd != 0 {
+            unsafe {
+                let h = HWND(hwnd as *mut _);
+                let style = GetWindowLongW(h, GWL_STYLE);
+                let cleaned = style & !(WS_MINIMIZEBOX.0 as i32) & !(WS_MAXIMIZEBOX.0 as i32);
+                if cleaned != style {
+                    let _ = SetWindowLongW(h, GWL_STYLE, cleaned);
+                }
+                let ex = GetWindowLongW(h, GWL_EXSTYLE);
+                let wanted = ex | (WS_EX_NOACTIVATE.0 as i32) | (WS_EX_TOOLWINDOW.0 as i32);
+                if wanted != ex {
+                    let _ = SetWindowLongW(h, GWL_EXSTYLE, wanted);
+                }
+            }
+        }
+    }
+
+    pub fn move_hwnd_fast(&self, raw: isize, x: i32, y: i32) -> bool {
         if raw == 0 {
             return false;
         }
@@ -607,6 +634,29 @@ impl PlatformMonitor {
             )
             .is_ok()
         }
+    }
+
+    pub fn ensure_hwnd_topmost(&self, raw: isize) {
+        if !self.enabled || raw == 0 {
+            return;
+        }
+        unsafe {
+            let hwnd = HWND(raw as *mut _);
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS,
+            );
+        }
+    }
+
+    pub fn move_window_fast(&self, x: i32, y: i32) -> bool {
+        self.move_hwnd_fast(self.state.self_hwnd.load(Ordering::Relaxed), x, y)
     }
 
     pub fn sleep_frame(&self, ms: u32) {
@@ -843,7 +893,11 @@ impl PlatformMonitor {
                 root = if next.0.is_null() { owner } else { next };
             }
             let self_hwnd = self.state.self_hwnd.load(Ordering::Relaxed);
-            if root.0.is_null() || root.0 as isize == self_hwnd {
+            let toy_hwnd = self.state.toy_hwnd.load(Ordering::Relaxed);
+            if root.0.is_null()
+                || root.0 as isize == self_hwnd
+                || (toy_hwnd != 0 && root.0 as isize == toy_hwnd)
+            {
                 return None;
             }
             let ex = GetWindowLongW(root, GWL_EXSTYLE) as u32;

@@ -5,7 +5,7 @@ mod platform;
 mod settings;
 
 use audio::SoundPlayer;
-use popurrs_core::{Action, PointerInput, SmoothFollower};
+use popurrs_core::{Action, InteractiveToy, PointerInput, SmoothFollower};
 use platform::{InputEvent, PlatformMonitor};
 use serde::Serialize;
 use settings::Settings;
@@ -28,6 +28,16 @@ const PREVIEW_GRACE_MS: u64 = 2200;
 const IN_APP_HOLD_GHOST_MS: u64 = 220;
 const SELECT_DRAG_PX: f64 = 8.0;
 const SELECTION_GHOST_GRACE_MS: u64 = 180;
+const RIGHT_HOLD_MENU_MS: u64 = 320;
+const TOY_WIN_PX: i32 = 84;
+
+fn toy_toast_label(toy: InteractiveToy) -> &'static str {
+    match toy {
+        InteractiveToy::Laser => "已切：激光",
+        InteractiveToy::Fish => "已切：鱼干",
+        InteractiveToy::None => "已切：跟随",
+    }
+}
 
 #[derive(Clone)]
 struct AppState {
@@ -55,6 +65,11 @@ fn parse_action_name(name: &str) -> Option<Action> {
         "meow" => Action::Meow,
         "roll" => Action::Roll,
         "peek" => Action::Peek,
+        "feed" => Action::Feed,
+        "groom" => Action::Groom,
+        "pounce" => Action::Pounce,
+        "sniff" => Action::Sniff,
+        "drool" => Action::Drool,
         _ => return None,
     })
 }
@@ -150,12 +165,22 @@ struct PetFrame {
     direction: u8,
     heading: f32,
     head_yaw: f32,
+    eye_look_x: f32,
+    eye_look_y: f32,
+    cursor_dx: f32,
+    cursor_dy: f32,
     phase: f64,
     gait: f32,
     roll_dir: f32,
     loudness: f32,
     coat: String,
     expr: String,
+    eye_color: String,
+    glow_rim: bool,
+    laser_dot: String,
+    active_toy: String,
+    toy_menu_open: bool,
+    toy_toast: String,
     visible: bool,
     opacity: f32,
     hat: String,
@@ -165,6 +190,15 @@ struct PetFrame {
     socks: String,
     drag: bool,
     park: bool,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ToyFrame {
+    kind: String,
+    color: String,
+    eat_progress: f32,
+    visible: bool,
 }
 
 fn main() {
@@ -212,6 +246,41 @@ fn main() {
             let self_hwnd = win.hwnd().map(|h| h.0 as isize).unwrap_or(0);
             #[cfg(not(windows))]
             let self_hwnd = 0isize;
+
+            let toy_win_opt = if !smoke {
+                WebviewWindowBuilder::new(
+                    app,
+                    "toy",
+                    WebviewUrl::App("index.html?view=toy".into()),
+                )
+                .title("Popurrs Toy")
+                .inner_size(TOY_WIN_PX as f64, TOY_WIN_PX as f64)
+                .transparent(true)
+                .decorations(false)
+                .visible(false)
+                .focused(false)
+                .resizable(false)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .shadow(false)
+                .build()
+                .ok()
+                .inspect(|tw| {
+                    let _ = tw.set_ignore_cursor_events(true);
+                    let _ = tw.set_focusable(false);
+                })
+            } else {
+                None
+            };
+            #[cfg(windows)]
+            let toy_hwnd = toy_win_opt
+                .as_ref()
+                .and_then(|tw| tw.hwnd().ok())
+                .map(|h| h.0 as isize)
+                .unwrap_or(0);
+            #[cfg(not(windows))]
+            let toy_hwnd = 0isize;
+            let _ = &toy_win_opt;
 
             let open_panel =
                 MenuItem::with_id(app, "open-panel", "打开控制面板 / 游乐场", true, None::<&str>)?;
@@ -300,6 +369,11 @@ fn main() {
             )?;
 
             let preview_meow = MenuItem::with_id(app, "preview-meow", "调音量喵叫", true, None::<&str>)?;
+            let preview_feed = MenuItem::with_id(app, "preview-feed", "喂小鱼干", true, None::<&str>)?;
+            let preview_groom = MenuItem::with_id(app, "preview-groom", "舔毛洗脸", true, None::<&str>)?;
+            let preview_pounce = MenuItem::with_id(app, "preview-pounce", "激光扑抓", true, None::<&str>)?;
+            let preview_sniff = MenuItem::with_id(app, "preview-sniff", "闻味寻鱼", true, None::<&str>)?;
+            let preview_drool = MenuItem::with_id(app, "preview-drool", "星星眼流口水", true, None::<&str>)?;
             let preview_purr = MenuItem::with_id(app, "preview-purr", "轻晃呼噜冒爱心", true, None::<&str>)?;
             let preview_fall = MenuItem::with_id(app, "preview-fall", "猛晃晕倒", true, None::<&str>)?;
             let preview_roll = MenuItem::with_id(app, "preview-roll", "滚轮翻滚", true, None::<&str>)?;
@@ -310,6 +384,11 @@ fn main() {
                 "预览动作",
                 true,
                 &[
+                    &preview_feed,
+                    &preview_groom,
+                    &preview_pounce,
+                    &preview_sniff,
+                    &preview_drool,
                     &preview_meow,
                     &preview_purr,
                     &preview_fall,
@@ -317,6 +396,16 @@ fn main() {
                     &preview_load,
                     &preview_sleep,
                 ],
+            )?;
+
+            let toy_none = MenuItem::with_id(app, "toy-none", "🐾 正常跟随", true, None::<&str>)?;
+            let toy_laser = MenuItem::with_id(app, "toy-laser", "🔴 逗猫激光", true, None::<&str>)?;
+            let toy_fish = MenuItem::with_id(app, "toy-fish", "🐟 投喂小鱼干", true, None::<&str>)?;
+            let toy_menu = Submenu::with_items(
+                app,
+                "互动道具",
+                true,
+                &[&toy_none, &toy_laser, &toy_fish],
             )?;
 
             let sep0 = PredefinedMenuItem::separator(app)?;
@@ -337,6 +426,7 @@ fn main() {
                     &sep1,
                     &coat_menu,
                     &outfits_menu,
+                    &toy_menu,
                     &size_menu,
                     &vol_menu,
                     &preview_menu,
@@ -370,6 +460,11 @@ fn main() {
                         return;
                     }
                     if let Some(action) = match id {
+                        "preview-feed" => Some((Action::Feed, false)),
+                        "preview-groom" => Some((Action::Groom, false)),
+                        "preview-pounce" => Some((Action::Pounce, false)),
+                        "preview-sniff" => Some((Action::Sniff, false)),
+                        "preview-drool" => Some((Action::Drool, false)),
                         "preview-meow" => Some((Action::Meow, false)),
                         "preview-roll" => Some((Action::Roll, false)),
                         "preview-fall" => Some((Action::Fall, false)),
@@ -476,6 +571,9 @@ fn main() {
                         "vol50" => next.volume = 50,
                         "vol85" => next.volume = 85,
                         "vol100" => next.volume = 100,
+                        "toy-none" => next.active_toy = "none".into(),
+                        "toy-laser" => next.active_toy = "laser".into(),
+                        "toy-fish" => next.active_toy = "fish".into(),
                         _ => changed = false,
                     }
                     if changed {
@@ -492,10 +590,16 @@ fn main() {
             }
 
             let app_handle = app.handle().clone();
+            let app_state_loop = app_state.clone();
             let state = shared_settings.clone();
             let cmd = pending_action.clone();
             let receipt = Arc::new(AtomicBool::new(false));
             let mark = receipt.clone();
+            let toy_ready = Arc::new(AtomicBool::new(false));
+            let toy_ready_mark = toy_ready.clone();
+            app_handle.listen("toy-ready", move |_| {
+                toy_ready_mark.store(true, Ordering::Relaxed);
+            });
             app_handle.listen("pet-ready", move |e| {
                 let painted = serde_json::from_str::<serde_json::Value>(e.payload())
                     .ok()
@@ -515,6 +619,9 @@ fn main() {
 
             std::thread::spawn(move || {
                 let mut monitor = PlatformMonitor::start(!smoke, self_hwnd);
+                if toy_hwnd != 0 {
+                    monitor.set_toy_hwnd(toy_hwnd);
+                }
                 let mut sound = SoundPlayer::new();
                 let start = Instant::now();
                 let mut prev_instant = start;
@@ -534,6 +641,22 @@ fn main() {
                 let mut window_dragging = false;
                 let mut ole_dragging = false;
                 let mut left_down_at: Option<Instant> = None;
+                let mut right_down_at: Option<Instant> = None;
+                let mut toy_menu_open = false;
+                let mut wheel_accum: i32 = 0;
+                let mut toy_toast = String::new();
+                let mut toy_toast_until: u64 = 0;
+                let mut toy_shown = false;
+                let mut last_toy_pos: Option<(i32, i32)> = None;
+                let mut prev_toy_kind = String::from("none");
+                let mut prev_toy_color = String::from("red");
+                let mut prev_toy_eat: f32 = -1.0;
+                let mut prev_toy_visible = false;
+                let mut fish_in_progress = false;
+                let mut last_toy_emit = Instant::now();
+                let mut prev_active_toy = String::from("none");
+                let mut prev_toy_menu_open = false;
+                let mut prev_toy_toast = String::new();
                 let mut left_down_pos: (i32, i32) = init_cursor;
                 let mut left_drag_moved = false;
                 let mut file_drag_latched = false;
@@ -546,6 +669,10 @@ fn main() {
                 let mut prev_action = Action::Idle;
                 let mut prev_heading: f32 = 99.0;
                 let mut prev_head_yaw: f32 = 99.0;
+                let mut prev_eye_x: f32 = 99.0;
+                let mut prev_eye_y: f32 = 99.0;
+                let mut prev_cursor_dx: f32 = 99.0;
+                let mut prev_cursor_dy: f32 = 99.0;
                 let mut prev_dir: u8 = 99;
                 let mut prev_opacity: f32 = 1.0;
                 let mut prev_visible = false;
@@ -567,16 +694,18 @@ fn main() {
                         break;
                     }
 
-                    let Ok(s) = state.lock().map(|v| v.clone()) else {
+                    let Ok(mut s) = state.lock().map(|v| v.clone()) else {
                         break;
                     };
+                    let mut active_toy = InteractiveToy::from_name(&s.active_toy);
 
                     let mut forced_sound = false;
                     let mut forced_sound_action: Option<Action> = None;
                     if let Ok(mut slot) = cmd.lock() {
                         if let Some((action, persistent)) = slot.take() {
                             follower.force_play(action, persistent);
-                            preview_until = t.saturating_add(PREVIEW_GRACE_MS);
+                            let grace_ms = PREVIEW_GRACE_MS.max(action.duration().saturating_add(250));
+                            preview_until = t.saturating_add(grace_ms);
                             forced_sound = true;
                             forced_sound_action = Some(action);
                         }
@@ -610,7 +739,7 @@ fn main() {
                                 }
                                 last_volume = Some(vol);
                             }
-                            if !s.park && !s.quiet {
+                            if !s.park && !s.quiet && active_toy == InteractiveToy::None {
                                 last_cursor = (cx, cy);
                             }
                         }
@@ -620,33 +749,37 @@ fn main() {
                             for ev in events {
                                 match ev {
                                     InputEvent::ButtonDown(0) => {
-                                        let ctx = monitor
-                                            .inspect_pointer_context(last_cursor.0, last_cursor.1);
                                         left_held = true;
-                                        left_clicks = left_clicks.saturating_add(1);
                                         left_down_at = Some(now);
-                                        left_down_pos = last_cursor;
+                                        left_down_pos = live_cursor;
                                         left_drag_moved = false;
-                                        file_drag_latched = ctx.file_surface
-                                            || ctx.shell_drag_active
-                                            || ole_dragging;
-                                        ibeam_latched = ctx.ibeam_cursor;
+                                        if active_toy == InteractiveToy::None && !toy_menu_open {
+                                            let ctx = monitor
+                                                .inspect_pointer_context(last_cursor.0, last_cursor.1);
+                                            left_clicks = left_clicks.saturating_add(1);
+                                            file_drag_latched = ctx.file_surface
+                                                || ctx.shell_drag_active
+                                                || ole_dragging;
+                                            ibeam_latched = ctx.ibeam_cursor;
+                                        }
                                     }
                                     InputEvent::ButtonUp(0) => {
-                                        let held_long = left_down_at.is_some_and(|t0| {
-                                            now.duration_since(t0)
-                                                >= Duration::from_millis(IN_APP_HOLD_GHOST_MS)
-                                        });
-                                        if (ibeam_latched || left_drag_moved || held_long)
-                                            && !(file_drag_latched
-                                                || window_dragging
-                                                || ole_dragging)
-                                        {
-                                            selection_ghost_until = Some(
-                                                now + Duration::from_millis(
-                                                    SELECTION_GHOST_GRACE_MS,
-                                                ),
-                                            );
+                                        if active_toy == InteractiveToy::None && !toy_menu_open {
+                                            let held_long = left_down_at.is_some_and(|t0| {
+                                                now.duration_since(t0)
+                                                    >= Duration::from_millis(IN_APP_HOLD_GHOST_MS)
+                                            });
+                                            if (ibeam_latched || left_drag_moved || held_long)
+                                                && !(file_drag_latched
+                                                    || window_dragging
+                                                    || ole_dragging)
+                                            {
+                                                selection_ghost_until = Some(
+                                                    now + Duration::from_millis(
+                                                        SELECTION_GHOST_GRACE_MS,
+                                                    ),
+                                                );
+                                            }
                                         }
                                         left_held = false;
                                         left_down_at = None;
@@ -657,9 +790,20 @@ fn main() {
                                     }
                                     InputEvent::ButtonDown(1) => {
                                         right_held = true;
-                                        right_clicks = right_clicks.saturating_add(1);
+                                        right_down_at = Some(now);
                                     }
-                                    InputEvent::ButtonUp(1) => right_held = false,
+                                    InputEvent::ButtonUp(1) => {
+                                        right_held = false;
+                                        if toy_menu_open {
+                                            toy_menu_open = false;
+                                            wheel_accum = 0;
+                                            toy_toast = toy_toast_label(active_toy).into();
+                                            toy_toast_until = t.saturating_add(1000);
+                                        } else if right_down_at.take().is_some() {
+                                            right_clicks = right_clicks.saturating_add(1);
+                                        }
+                                        right_down_at = None;
+                                    }
                                     InputEvent::ButtonDown(2) => {
                                         mid_held = true;
                                         mid_clicks = mid_clicks.saturating_add(1);
@@ -667,11 +811,31 @@ fn main() {
                                     InputEvent::ButtonUp(2) => mid_held = false,
                                     InputEvent::ButtonDown(_) | InputEvent::ButtonUp(_) => {}
                                     InputEvent::Wheel(delta) => {
-                                        scroll_delta += if delta == 0 {
-                                            1.0
-                                        } else {
-                                            (delta as f64 / 120.0).clamp(-4.0, 4.0)
-                                        };
+                                        if right_held {
+                                            toy_menu_open = true;
+                                            wheel_accum += if delta == 0 { 120 } else { delta };
+                                            let mut cycled = false;
+                                            while wheel_accum.abs() >= 120 {
+                                                let dir = if wheel_accum > 0 { 1 } else { -1 };
+                                                active_toy = active_toy.cycle(dir);
+                                                wheel_accum -= dir * 120;
+                                                cycled = true;
+                                            }
+                                            if cycled {
+                                                s.active_toy = active_toy.as_str().into();
+                                                let _ = apply_settings(
+                                                    &app_handle,
+                                                    &app_state_loop,
+                                                    s.clone(),
+                                                );
+                                            }
+                                        } else if active_toy == InteractiveToy::None {
+                                            scroll_delta += if delta == 0 {
+                                                1.0
+                                            } else {
+                                                (delta as f64 / 120.0).clamp(-4.0, 4.0)
+                                            };
+                                        }
                                     }
                                     InputEvent::WindowDrag(dragging) => {
                                         window_dragging = dragging;
@@ -681,9 +845,24 @@ fn main() {
                                     }
                                 }
                             }
+                        } else if toy_menu_open {
+                            toy_menu_open = false;
+                            wheel_accum = 0;
                         }
 
-                        if left_held && !s.quiet && !in_preview {
+                        if right_held
+                            && !toy_menu_open
+                            && !s.quiet
+                            && !in_preview
+                            && right_down_at.is_some_and(|t0| {
+                                now.duration_since(t0) >= Duration::from_millis(RIGHT_HOLD_MENU_MS)
+                            })
+                        {
+                            toy_menu_open = true;
+                            wheel_accum = 0;
+                        }
+
+                        if left_held && !s.quiet && !in_preview && active_toy == InteractiveToy::None && !toy_menu_open {
                             let moved_px = ((last_cursor.0 - left_down_pos.0) as f64)
                                 .hypot((last_cursor.1 - left_down_pos.1) as f64);
                             if moved_px >= SELECT_DRAG_PX {
@@ -734,6 +913,8 @@ fn main() {
                     let cursor_in_panel = !smoke
                         && !focus_mode
                         && !s.park
+                        && !fish_in_progress
+                        && !(active_toy != InteractiveToy::None && left_held)
                         && panel_info.is_some_and(|(phwnd, r)| {
                             let inside = live_cursor.0 >= r[0] - 2
                                 && live_cursor.0 <= r[2] + 2
@@ -748,6 +929,27 @@ fn main() {
                         }
                     }
 
+                    let toy_active_now = active_toy != InteractiveToy::None || toy_menu_open;
+                    let toy_hold_ms = 140;
+                    let toy_left_held = !focus_mode
+                        && !in_preview
+                        && !cursor_in_panel
+                        && !toy_menu_open
+                        && active_toy != InteractiveToy::None
+                        && left_held
+                        && left_down_at.is_some_and(|t0| {
+                            now.duration_since(t0) >= Duration::from_millis(toy_hold_ms)
+                        });
+                    if cursor_in_panel && toy_menu_open {
+                        toy_menu_open = false;
+                        wheel_accum = 0;
+                    }
+                    let toy_toast_now = if t < toy_toast_until {
+                        toy_toast.clone()
+                    } else {
+                        String::new()
+                    };
+
                     let is_real_drag = window_dragging || file_drag_latched || ole_dragging;
                     let held_long = left_down_at.is_some_and(|t0| {
                         now.duration_since(t0) >= Duration::from_millis(IN_APP_HOLD_GHOST_MS)
@@ -756,7 +958,8 @@ fn main() {
                         left_held && !is_real_drag && (ibeam_latched || left_drag_moved || held_long);
                     let grace_ghost =
                         selection_ghost_until.is_some_and(|until| now < until) && !is_real_drag;
-                    let selection_ghost = !cursor_in_panel && (in_app_select_or_hold || grace_ghost);
+                    let selection_ghost =
+                        !cursor_in_panel && !toy_active_now && (in_app_select_or_hold || grace_ghost);
 
                     let (w, h) = monitor
                         .window_size()
@@ -770,33 +973,46 @@ fn main() {
                     let out = follower.step(
                         dt,
                         PointerInput {
-                            x: last_cursor.0 as f64,
-                            y: last_cursor.1 as f64,
-                            left_held: if in_preview || focus_mode || cursor_in_panel { false } else { left_held },
-                            right_held: if in_preview || focus_mode || cursor_in_panel { false } else { right_held },
-                            mid_held: if in_preview || focus_mode || cursor_in_panel { false } else { mid_held },
-                            left_clicks: if in_preview || focus_mode || cursor_in_panel { 0 } else { left_clicks },
-                            right_clicks: if in_preview || focus_mode || cursor_in_panel { 0 } else { right_clicks },
-                            mid_clicks: if in_preview || focus_mode || cursor_in_panel { 0 } else { mid_clicks },
-                            scroll_delta: if in_preview || focus_mode || cursor_in_panel { 0.0 } else { scroll_delta },
+                            x: if focus_mode || cursor_in_panel || active_toy != InteractiveToy::None {
+                                live_cursor.0 as f64
+                            } else {
+                                last_cursor.0 as f64
+                            },
+                            y: if focus_mode || cursor_in_panel || active_toy != InteractiveToy::None {
+                                live_cursor.1 as f64
+                            } else {
+                                last_cursor.1 as f64
+                            },
+                            left_held: if in_preview || focus_mode || cursor_in_panel || toy_active_now { false } else { left_held },
+                            right_held: if in_preview || focus_mode || cursor_in_panel || toy_active_now { false } else { right_held },
+                            mid_held: if in_preview || focus_mode || cursor_in_panel || toy_active_now { false } else { mid_held },
+                            left_clicks: if in_preview || focus_mode || cursor_in_panel || toy_active_now { 0 } else { left_clicks },
+                            right_clicks: if in_preview || focus_mode || cursor_in_panel || toy_active_now { 0 } else { right_clicks },
+                            mid_clicks: if in_preview || focus_mode || cursor_in_panel || toy_active_now { 0 } else { mid_clicks },
+                            scroll_delta: if in_preview || focus_mode || cursor_in_panel || toy_active_now { 0.0 } else { scroll_delta },
                             volume_changed: if focus_mode || cursor_in_panel { None } else { volume_changed },
                             busy: if in_preview || focus_mode || cursor_in_panel { false } else { busy },
-                            window_dragging: if in_preview || focus_mode || cursor_in_panel { false } else { window_dragging },
+                            window_dragging: if in_preview || focus_mode || cursor_in_panel || toy_active_now { false } else { window_dragging },
                             canvas_px,
                             park: s.park,
-                            suppress_drag: if in_preview || focus_mode || cursor_in_panel {
+                            suppress_drag: if in_preview || focus_mode || cursor_in_panel || toy_active_now {
                                 false
                             } else {
                                 s.typing_ghost_enabled && in_app_select_or_hold
                             },
                             focus_sleep: focus_mode,
                             panel_peek: !focus_mode && cursor_in_panel,
+                            idle_scale: s.idle_scale(),
+                            follow_scale: s.follow_scale(),
+                            active_toy,
+                            toy_left_held,
+                            toy_menu_open: !focus_mode && !cursor_in_panel && toy_menu_open,
                         },
                     );
 
                     let should_show = !smoke
                         && s.visible
-                        && !fullscreen
+                        && (focus_mode || !fullscreen)
                         && can_click_through
                         && monitor.is_supported();
                     if should_show != shown {
@@ -819,8 +1035,10 @@ fn main() {
                     }
                     if !smoke && should_show && !s.quiet {
                         if let Some(cue) = out.sound_cue {
-                            let force = forced_sound || cue == Action::Meow;
-                            sound.play(cue.name(), t, s.volume, s.quiet, force);
+                            if forced_sound || s.sound_enabled_for(cue) {
+                                let force = forced_sound || cue == Action::Meow;
+                                sound.play(cue.name(), t, s.volume, s.quiet, force);
+                            }
                         }
                     }
 
@@ -831,13 +1049,14 @@ fn main() {
                         if focus_mode {
                             let (desired_hwnd, desired_pos) =
                                 if let Some((fh, r, zoomed)) = monitor.foreground_perch_target() {
-                                    if let Some((mon_r, work_r)) =
+                                    if let Some((mon_r, _work_r)) =
                                         monitor.monitor_bounds((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)
                                     {
                                         let anchor_x = (r[2] - w - 150)
                                             .clamp(r[0] + 24, (r[2] - w - 24).max(r[0] + 24))
                                             .clamp(mon_r[0], (mon_r[2] - w).max(mon_r[0]));
                                         let has_headroom = !zoomed
+                                            && !fullscreen
                                             && r[1] - mon_r[1] >= (h as f32 * 0.48) as i32
                                             && (r[2] - r[0]) >= w + 80;
                                         let unobstructed = has_headroom
@@ -849,25 +1068,26 @@ fn main() {
                                         if unobstructed {
                                             (fh, (anchor_x, r[1] - (h as f32 * 0.76).round() as i32))
                                         } else {
+                                            // Fullscreen, maximized, or flush with top: perch cleanly along the monitor top edge.
                                             (
                                                 0,
                                                 (
-                                                    work_r[2] - w - PARK_MARGIN_PX,
-                                                    work_r[3] - (h as f32 * 0.76).round() as i32,
+                                                    (mon_r[2] - w - 180).clamp(mon_r[0], (mon_r[2] - w).max(mon_r[0])),
+                                                    mon_r[1] - (h as f32 * 0.24).round() as i32,
                                                 ),
                                             )
                                         }
                                     } else {
                                         (0, (px, py))
                                     }
-                                } else if let Some((_, work_r)) =
+                                } else if let Some((mon_r, _work_r)) =
                                     monitor.monitor_bounds(live_cursor.0, live_cursor.1)
                                 {
                                     (
                                         0,
                                         (
-                                            work_r[2] - w - PARK_MARGIN_PX,
-                                            work_r[3] - (h as f32 * 0.76).round() as i32,
+                                            (mon_r[2] - w - 180).clamp(mon_r[0], (mon_r[2] - w).max(mon_r[0])),
+                                            mon_r[1] - (h as f32 * 0.24).round() as i32,
                                         ),
                                     )
                                 } else {
@@ -900,7 +1120,7 @@ fn main() {
                             px = settled_pos.0;
                             py = settled_pos.1;
                             focus_last_pos = Some((px, py));
-                            follower.snap((px + w / 2) as f64, (py + h / 2) as f64);
+                            follower.set_anchor_pos((px + w / 2) as f64, (py + h / 2) as f64);
                         } else if cursor_in_panel {
                             focus_last_pos = None;
                             focus_candidate_since = None;
@@ -923,12 +1143,13 @@ fn main() {
                                         px = work_r[2] - w - PARK_MARGIN_PX;
                                         py = work_r[3] - (h as f32 * 0.76).round() as i32;
                                     }
-                                    follower.snap((px + w / 2) as f64, (py + h / 2) as f64);
+                                    follower.set_anchor_pos((px + w / 2) as f64, (py + h / 2) as f64);
                                 }
                             }
-                        } else if let Some((mon_r, work_r)) =
-                            monitor.monitor_bounds(last_cursor.0, last_cursor.1)
-                        {
+                        } else if let Some((mon_r, work_r)) = monitor.monitor_bounds(
+                            if active_toy != InteractiveToy::None { live_cursor.0 } else { last_cursor.0 },
+                            if active_toy != InteractiveToy::None { live_cursor.1 } else { last_cursor.1 },
+                        ) {
                             focus_last_pos = None;
                             focus_candidate_since = None;
                             if s.park {
@@ -967,6 +1188,7 @@ fn main() {
 
                     let opacity = if !focus_mode
                         && !cursor_in_panel
+                        && !toy_active_now
                         && s.typing_ghost_enabled
                         && !in_preview
                         && out.action != Action::Meow
@@ -981,31 +1203,122 @@ fn main() {
                     } else {
                         1.0f32
                     };
-                    let visible_now = s.visible && !fullscreen;
+                    // Update floating click-through toy overlay window (laser dot / dropped dried fish).
+                    fish_in_progress = out.prop_kind == InteractiveToy::Fish
+                        || (active_toy == InteractiveToy::Fish && out.action == Action::Feed);
+                    if !smoke {
+                        let toy_visible = should_show && out.prop_kind != InteractiveToy::None;
+                        let toy_kind_str = out.prop_kind.as_str().to_string();
+                        let toy_color_str = if s.laser_dot == "none" {
+                            "red".to_string()
+                        } else {
+                            s.laser_dot.clone()
+                        };
+                        if let Some(tw) = app_handle.get_webview_window("toy") {
+                            let tsz = tw
+                                .outer_size()
+                                .map(|sz| (sz.width as i32, sz.height as i32))
+                                .unwrap_or((TOY_WIN_PX, TOY_WIN_PX));
+                            let tx = out.prop_x.round() as i32 - tsz.0 / 2;
+                            let ty = out.prop_y.round() as i32 - tsz.1 / 2;
+                            if toy_visible && (toy_visible != toy_shown || last_toy_pos != Some((tx, ty))) {
+                                if !monitor.move_hwnd_fast(toy_hwnd, tx, ty) {
+                                    let _ = tw.set_position(PhysicalPosition::new(tx, ty));
+                                }
+                                last_toy_pos = Some((tx, ty));
+                            } else if !toy_visible {
+                                last_toy_pos = None;
+                            }
+                            if toy_visible != toy_shown {
+                                if toy_visible {
+                                    let _ = tw.show();
+                                    if toy_hwnd != 0 {
+                                        monitor.ensure_hwnd_topmost(toy_hwnd);
+                                    }
+                                    monitor.ensure_overlay_visible(true);
+                                } else {
+                                    let _ = tw.hide();
+                                }
+                                toy_shown = toy_visible;
+                            }
+                            let ready_just_fired = toy_ready.swap(false, Ordering::Relaxed);
+                            let heartbeat_due =
+                                toy_visible && now.duration_since(last_toy_emit) >= Duration::from_millis(100);
+                            let toy_changed = toy_visible != prev_toy_visible
+                                || toy_kind_str != prev_toy_kind
+                                || toy_color_str != prev_toy_color
+                                || (out.prop_eat_progress - prev_toy_eat).abs() >= 0.02
+                                || ready_just_fired
+                                || heartbeat_due;
+                            if toy_changed {
+                                last_toy_emit = now;
+                                prev_toy_visible = toy_visible;
+                                prev_toy_kind = toy_kind_str.clone();
+                                prev_toy_color = toy_color_str.clone();
+                                prev_toy_eat = out.prop_eat_progress;
+                                let _ = tw.emit(
+                                    "toy-frame",
+                                    ToyFrame {
+                                        kind: toy_kind_str,
+                                        color: toy_color_str,
+                                        eat_progress: out.prop_eat_progress,
+                                        visible: toy_visible,
+                                    },
+                                );
+                            }
+                        }
+                    }
+
+                    let visible_now = s.visible && (focus_mode || !fullscreen);
+                    let (cur_cx, cur_cy) = last_win_pos.map_or((out.x as f32, out.y as f32), |(lx, ly)| {
+                        (lx as f32 + w as f32 * 0.5, ly as f32 + h as f32 * 0.5)
+                    });
+                    let cursor_dx = ((live_cursor.0 as f32 - cur_cx) / (w.max(1) as f32 * 0.5)).clamp(-1.4, 1.4);
+                    let cursor_dy = ((live_cursor.1 as f32 - cur_cy) / (h.max(1) as f32 * 0.5)).clamp(-1.4, 1.4);
+                    let laser_on = false;
                     let stationary = matches!(out.action, Action::Idle | Action::Sit);
+                    let active_toy_str = active_toy.as_str().to_string();
                     let settings_changed = prev_settings.as_ref() != Some(&s);
                     let state_changed = settings_changed
                         || visible_now != prev_visible
                         || out.action != prev_action
                         || out.direction != prev_dir
+                        || active_toy_str != prev_active_toy
+                        || toy_menu_open != prev_toy_menu_open
+                        || toy_toast_now != prev_toy_toast
                         || (opacity - prev_opacity).abs() > 0.01
                         || (out.gait - prev_gait).abs() >= 0.05
                         || (out.heading - prev_heading).abs() >= 0.012
                         || (out.head_yaw - prev_head_yaw).abs() >= 0.012
+                        || (out.eye_look_x - prev_eye_x).abs() >= 0.012
+                        || (out.eye_look_y - prev_eye_y).abs() >= 0.012
+                        || (laser_on
+                            && ((cursor_dx - prev_cursor_dx).abs() >= 0.03
+                                || (cursor_dy - prev_cursor_dy).abs() >= 0.03))
                         || (out.phase - prev_phase).abs() >= if stationary { 0.02 } else { 0.004 }
                         || out.phase < prev_phase;
 
                     let urgent_emit = settings_changed
                         || visible_now != prev_visible
                         || out.action != prev_action
+                        || active_toy_str != prev_active_toy
+                        || toy_menu_open != prev_toy_menu_open
+                        || toy_toast_now != prev_toy_toast
                         || (opacity - prev_opacity).abs() > 0.01;
-                    let emit_due = urgent_emit || now.duration_since(last_emit) >= Duration::from_millis(15);
+                    let emit_due = urgent_emit || now.duration_since(last_emit) >= Duration::from_millis(12);
                     if (state_changed && emit_due) || smoke {
                         last_emit = now;
                         prev_settings = Some(s.clone());
                         prev_action = out.action;
+                        prev_active_toy = active_toy_str.clone();
+                        prev_toy_menu_open = toy_menu_open;
+                        prev_toy_toast = toy_toast_now.clone();
                         prev_heading = out.heading;
                         prev_head_yaw = out.head_yaw;
+                        prev_eye_x = out.eye_look_x;
+                        prev_eye_y = out.eye_look_y;
+                        prev_cursor_dx = cursor_dx;
+                        prev_cursor_dy = cursor_dy;
                         prev_dir = out.direction;
                         prev_opacity = opacity;
                         prev_visible = visible_now;
@@ -1019,12 +1332,22 @@ fn main() {
                                 direction: out.direction,
                                 heading: out.heading,
                                 head_yaw: out.head_yaw,
+                                eye_look_x: out.eye_look_x,
+                                eye_look_y: out.eye_look_y,
+                                cursor_dx,
+                                cursor_dy,
                                 phase: out.phase,
                                 gait: out.gait,
                                 roll_dir: out.roll_dir,
                                 loudness: out.loudness,
                                 coat: s.coat,
                                 expr: s.expr,
+                                eye_color: s.eye_color,
+                                glow_rim: s.glow_rim,
+                                laser_dot: "none".into(),
+                                active_toy: active_toy_str,
+                                toy_menu_open,
+                                toy_toast: toy_toast_now,
                                 visible: visible_now,
                                 opacity,
                                 hat: s.hat,

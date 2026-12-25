@@ -38,6 +38,14 @@ impl PlatformMonitor {
         false
     }
 
+    pub fn set_toy_hwnd(&self, _hwnd: isize) {}
+
+    pub fn move_hwnd_fast(&self, _raw: isize, _x: i32, _y: i32) -> bool {
+        false
+    }
+
+    pub fn ensure_hwnd_topmost(&self, _raw: isize) {}
+
     pub fn ensure_overlay_visible(&self, _force: bool) {}
 
     pub fn sleep_frame(&self, ms: u32) {

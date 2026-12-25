@@ -1,5 +1,6 @@
 // Clean-room WebGL2 3D Smooth-Min SDF Raymarched Cat Renderer.
 // Local cat space: +X forward (nose), +Y right (cat's right side), +Z up (ground z = 0).
+import { drawDetailedFish } from './fish-art.js';
 
 export const COATS = {
   black: {
@@ -124,6 +125,15 @@ export const COATS = {
   },
 };
 
+export const EYE_COLORS = {
+  gold:   { l: [0.96, 0.77, 0.22], r: [0.96, 0.77, 0.22] },
+  green:  { l: [0.28, 0.78, 0.44], r: [0.28, 0.78, 0.44] },
+  blue:   { l: [0.30, 0.66, 0.96], r: [0.30, 0.66, 0.96] },
+  pink:   { l: [0.96, 0.54, 0.72], r: [0.96, 0.54, 0.72] },
+  violet: { l: [0.70, 0.50, 0.96], r: [0.70, 0.50, 0.96] },
+  odd:    { l: [0.30, 0.68, 0.98], r: [0.98, 0.78, 0.20] },
+};
+
 export const EXPRESSIONS = {
   neutral:   { eyeMode: -1, upperLid: 0.0,  browTilt: 0.0,   pupilScale: 1.00, earFold: 0.0,  earSwivel: [0.0, 0.0],   headRoll: 0.0,   headPitch: 0.0,   mouthMode: 0, blush: 0.0 },
   happy:     { eyeMode: 2,  upperLid: 0.0,  browTilt: 0.0,   pupilScale: 1.00, earFold: 0.0,  earSwivel: [0.08, 0.08], headRoll: 0.05,  headPitch: 0.04,  mouthMode: 0, blush: 0.34 },
@@ -203,6 +213,9 @@ uniform vec3 uCoatShade;
 uniform vec3 uCoatCrease;
 uniform vec3 uCoatEarInner;
 uniform vec3 uCoatEye;
+uniform vec3 uCoatEyeR;
+uniform vec2 uEyeLook;
+uniform float uGlowRim;
 uniform vec3 uCoatPupil;
 uniform vec3 uCoatNose;
 uniform vec3 uCoatMouth;
@@ -245,21 +258,24 @@ float sdTorus(vec3 p, vec2 t) {
 }
 
 float sdCuteEar(vec3 hp, float side, float fold, float swivel) {
-  vec3 base = vec3(-0.012, side * (uHeadRadii.y * 0.50), uHeadRadii.z * 0.54 - fold * 0.026);
+  float press = clamp((-swivel - 0.35) / 0.65, 0.0, 1.0);
+  float sw = clamp(swivel, -0.35, 0.35);
+  float ef = clamp(fold + press * 0.85, 0.0, 1.0);
+  vec3 base = vec3(-0.012, side * (uHeadRadii.y * 0.50), uHeadRadii.z * 0.54 - fold * 0.026 - press * 0.022);
   vec3 tip = vec3(
-    0.032 - fold * 0.068,
-    side * (0.072 + fold * 0.095) + swivel * 0.060,
-    0.265 - fold * 0.092
+    0.032 - fold * 0.068 - press * 0.050,
+    side * (0.072 + fold * 0.095 + press * 0.095) + sw * 0.060,
+    0.265 - fold * 0.092 - press * 0.115
   ) * uEarScale;
   vec3 q = hp - base;
   float len = length(tip);
   vec3 ax = tip / max(len, 1e-4);
-  vec3 refFwd = vec3(1.0, side * 0.22 - swivel * 0.35, 0.0);
+  vec3 refFwd = vec3(1.0, side * 0.22 - sw * 0.35, 0.0);
   vec3 fwd = normalize(refFwd - ax * dot(refFwd, ax));
   vec3 lat = cross(ax, fwd);
   float ez = dot(q, ax);
   float h = clamp(ez / max(len, 1e-4), 0.0, 1.0);
-  float arch = -0.014 * sin(h * 3.1415926) * (1.0 - 0.5 * fold);
+  float arch = -0.014 * sin(h * 3.1415926) * (1.0 - 0.5 * ef);
   vec3 eq = vec3((dot(q, fwd) - arch) * 1.36, dot(q, lat), ez);
   float r = mix(0.102, 0.028, pow(h, 0.88)) * uEarScale;
   float d = length(vec3(eq.x, eq.y, eq.z - h * len)) - r;
@@ -408,9 +424,10 @@ Hit mapScene(vec3 wp) {
     dCat = smin(dBody, dLegs, 0.030);
     dCat = smin(dCat, dHeadFull, 0.038);
   } else {
-    dCat = smin(dBody, dLegs, 0.036);
+    float dTorsoLegs = smin(dBody, dLegs, 0.036);
+    float dTorsoHead = smin(dBody, dHeadFull, 0.042);
+    dCat = min(smin(dTorsoLegs, dHeadFull, 0.016), dTorsoHead);
     dCat = smin(dCat, dTail, 0.036);
-    dCat = smin(dCat, dHeadFull, 0.042);
   }
 
   h.d = dCat;
@@ -799,6 +816,7 @@ vec3 shadeCat(vec3 wp, vec3 n, vec3 rd, Hit h) {
   if (uCurledBall == 0) {
     float neckCrease = abs(h.dBody - h.dHead);
     float legCrease = abs(h.dBody - h.dLegs);
+    float headLegCrease = abs(h.dHead - h.dLegs);
     float earCrease = abs(h.dHead - h.dEars);
     float graze = 1.0 - abs(dot(n, -rd));
     if (neckCrease < 0.011 && p.z > uChest.z - 0.02 && hp.x < 0.18 && uIsDark > 0.5) {
@@ -806,6 +824,17 @@ vec3 shadeCat(vec3 wp, vec3 n, vec3 rd, Hit h) {
     }
     if (legCrease < 0.010 && h.dLegs < 0.03 && uIsDark > 0.5) {
       col = mix(col, uCoatCrease, 0.55 * smoothstep(0.010, 0.002, legCrease) * smoothstep(0.35, 0.75, graze));
+    }
+    if (uIsDark > 0.5) {
+      if (headLegCrease < 0.015 && h.dLegs < 0.035) {
+        col = mix(col, uCoatCrease, 0.85 * smoothstep(0.015, 0.002, headLegCrease));
+      }
+      if (h.dLegs < 0.014 && h.dHead > 0.003 && p.z > uChest.z - 0.02) {
+        float liftEdge = smoothstep(0.42, 0.80, graze) * smoothstep(uChest.z - 0.02, uChest.z + 0.06, p.z);
+        col = mix(col, uCoatCrease, liftEdge * 0.65);
+      }
+    } else if (headLegCrease < 0.013 && h.dLegs < 0.030) {
+      col = mix(col, uCoatShade, 0.42 * smoothstep(0.013, 0.002, headLegCrease));
     }
     if (earCrease < 0.008 && uIsDark > 0.5) {
       col = mix(col, uCoatCrease, 0.35);
@@ -818,10 +847,40 @@ vec3 shadeCat(vec3 wp, vec3 n, vec3 rd, Hit h) {
     }
   }
 
+  // Cute rosy 4-bean paw pad revealed cleanly on the raised palm ONLY during paw-lick (never smudged across cheek/eye!)
+  if (uCurledBall == 0 && uLegFR[2].z > 0.30 && uLegFR[2].y < 0.21 && uHead.z - uLegFR[2].z > 0.12 && h.dLegs < 0.015) {
+    float padLift = smoothstep(0.30, 0.34, uLegFR[2].z) * (1.0 - smoothstep(0.16, 0.21, uLegFR[2].y));
+    vec3 rel = p - uLegFR[2];
+    float dTip = length(rel);
+    if (dTip > 1e-4 && dTip < uLegRadii.y * 1.18) {
+      vec3 viewLocal = normalize(toLocal(-rd));
+      vec3 palmDir = normalize(viewLocal * 0.72 + vec3(0.28, -0.22, -0.18));
+      vec3 dirN = rel / dTip;
+      float align = dot(dirN, palmDir);
+      vec3 rawPR = cross(vec3(0.0, 0.0, 1.0), palmDir);
+      vec3 padRight = length(rawPR) > 0.1 ? normalize(rawPR) : vec3(1.0, 0.0, 0.0);
+      vec3 padUp = normalize(cross(palmDir, padRight));
+      vec2 pu = vec2(dot(dirN, padRight), dot(dirN, padUp));
+      float mainPad = 1.0 - smoothstep(0.22, 0.32, length((pu - vec2(0.0, -0.14)) / vec2(1.08, 0.80)));
+      float t1 = 1.0 - smoothstep(0.11, 0.18, length(pu - vec2(-0.28, 0.20)));
+      float t2 = 1.0 - smoothstep(0.11, 0.18, length(pu - vec2( 0.00, 0.28)));
+      float t3 = 1.0 - smoothstep(0.11, 0.18, length(pu - vec2( 0.28, 0.20)));
+      float beans = clamp(max(mainPad, max(t1, max(t2, t3))), 0.0, 1.0) * smoothstep(0.45, 0.72, align) * padLift;
+      vec3 padCol = uIsDark > 0.5 ? vec3(0.96, 0.62, 0.72) : vec3(0.96, 0.64, 0.74);
+      col = mix(col, padCol, beans * 0.90);
+    }
+  }
+
   // Subtle warm inner ear shading strictly on front-facing ears (zero side/back bleed)
   vec3 headN = uHeadInvRot * toLocal(n);
   if (h.dEars < 0.028 && hp.x > -0.02 && hp.z > 0.15 && abs(hp.y) > 0.115 && headN.x > 0.35) {
-    vec2 earPos = vec2(abs(hp.y) - (0.172 + uEarFold * 0.048), hp.z - (0.238 - uEarFold * 0.045));
+    float sidePress = hp.y > 0.0
+      ? clamp((-uEarSwivel.y - 0.35) / 0.65, 0.0, 1.0)
+      : clamp((-uEarSwivel.x - 0.35) / 0.65, 0.0, 1.0);
+    vec2 earPos = vec2(
+      abs(hp.y) - (0.172 + uEarFold * 0.048 + sidePress * 0.048),
+      hp.z - (0.238 - uEarFold * 0.045 - sidePress * 0.055)
+    );
     float tri = max(abs(earPos.x) * 2.15 + earPos.y * 0.92, -earPos.y * 1.15);
     float frontFade = smoothstep(0.35, 0.62, headN.x);
     if (tri < 0.068) {
@@ -837,15 +896,19 @@ vec3 shadeCat(vec3 wp, vec3 n, vec3 rd, Hit h) {
     vec2 ep = vec2(sideY, ez);
 
     if (uEyeMode == 0) {
-      // Iconic bold golden-ring eye with dynamic pupil size + clean solid-coat eyelid expression layer
-      float outerR = length(ep / vec2(0.068, 0.080));
-      float innerR = length(ep / (vec2(0.043, 0.052) * clamp(uPupilScale, 0.50, 1.32)));
+      // Iconic bold ring eye (supports heterochromia, live gaze tracking & solid-coat eyelids)
+      vec3 eyeCol = hp.y > 0.0 ? uCoatEyeR : uCoatEye;
+      vec2 lookShift = vec2((hp.y > 0.0 ? -uEyeLook.x : uEyeLook.x) * 0.030, -uEyeLook.y * 0.025);
+      float outerR = length(ep / vec2(0.070, 0.082));
+      float gazeMag = clamp(length(uEyeLook), 0.0, 1.0);
+      float pScale = clamp(uPupilScale, 0.50, 1.32) * (1.0 - gazeMag * 0.10);
+      float innerR = length((ep - lookShift) / (vec2(0.042, 0.050) * pScale));
       float eyeMask = 1.0 - smoothstep(0.90, 1.04, outerR);
-      float pupilMask = 1.0 - smoothstep(0.86, 1.05, innerR);
-      col = mix(col, uCoatEye, eyeMask);
+      float pupilMask = (1.0 - smoothstep(0.86, 1.05, innerR)) * eyeMask;
+      col = mix(col, eyeCol, eyeMask);
       col = mix(col, uCoatPupil, pupilMask);
-      float glint = length((ep - vec2(-0.015, 0.020)) / vec2(0.013, 0.015));
-      col = mix(col, vec3(1.0), 1.0 - smoothstep(0.7, 1.1, glint));
+      float glint = length((ep - lookShift - vec2(-0.013, 0.017)) / vec2(0.013, 0.015));
+      col = mix(col, vec3(1.0), (1.0 - smoothstep(0.7, 1.1, glint)) * eyeMask);
 
       // Clean solid coat upper eyelid (zero muddy noise at 96-160px)
       if (uUpperLid > 0.01 || abs(uBrowTilt) > 0.05) {
@@ -858,9 +921,10 @@ vec3 shadeCat(vec3 wp, vec3 n, vec3 rd, Hit h) {
       }
     } else if (uEyeMode == 1) {
       // Closed blink arc
+      vec3 eyeCol = hp.y > 0.0 ? uCoatEyeR : uCoatEye;
       float arc = abs(ez + 0.012 - ep.x * ep.x * 1.2);
       if (abs(ep.x) < 0.055 && arc < 0.014) {
-        col = mix(col, uCoatEye, 1.0 - smoothstep(0.009, 0.014, arc));
+        col = mix(col, eyeCol, 1.0 - smoothstep(0.009, 0.014, arc));
       }
     } else if (uEyeMode == 2) {
       // Happy upward ^ ^ arc (Purr / Meow)
@@ -885,6 +949,22 @@ vec3 shadeCat(vec3 wp, vec3 n, vec3 rd, Hit h) {
         float mask = (1.0 - smoothstep(0.18, 0.28, sp)) * (1.0 - smoothstep(0.062, 0.072, r));
         col = mix(col, uCoatEye, mask);
       }
+    } else if (uEyeMode == 5) {
+      // Sparkling 4-point golden star eyes (Drool / Excited for dried fish!)
+      float pulse = 1.0 + 0.08 * sin(uPhase * 6.28318 * 2.0);
+      vec2 sp = ep / pulse;
+      float ax = abs(sp.x);
+      float ay = abs(sp.y);
+      float starD = min(ax * 1.48 + ay * 0.44, ay * 1.48 + ax * 0.44);
+      float outerStar = 1.0 - smoothstep(0.064, 0.076, starD);
+      float innerStar = 1.0 - smoothstep(0.050, 0.062, starD);
+      float coreDot = 1.0 - smoothstep(0.015, 0.028, length(sp));
+      if (uIsDark < 0.5) {
+        // Warm amber outline keeps star eyes crisp on snow-white / calico coats
+        col = mix(col, vec3(0.76, 0.40, 0.06), outerStar);
+      }
+      col = mix(col, vec3(1.0, 0.84, 0.18), innerStar);
+      col = mix(col, vec3(1.0, 0.99, 0.88), coreDot);
     }
 
     // Open Meow mouth with cute tiny white fangs!
@@ -909,6 +989,25 @@ vec3 shadeCat(vec3 wp, vec3 n, vec3 rd, Hit h) {
       float od = length(vec2(hp.y, hp.z + 0.088) / vec2(0.022, 0.028));
       if (od < 1.0) {
         col = mix(col, uCoatMouth, 1.0 - smoothstep(0.76, 1.0, od));
+      }
+    } else if (uMouthMode == 3 && hp.x > 0.13) {
+      // Cute animated coral-pink licking tongue with smooth upward feline lick stroke
+      float cyc = uPhase * 6.28318 * 6.0;
+      float lickOut = 0.5 + 0.5 * sin(cyc);
+      float lickX = sin(cyc * 0.5) * 0.015 + 0.010;
+      float lickY = -0.094 + lickOut * 0.016;
+      vec2 mp = vec2(hp.y - lickX, hp.z - lickY);
+      float smileD = abs(hp.z + 0.072 - (hp.y * hp.y) * 5.0);
+      if (abs(hp.y) < 0.044 && smileD < 0.011) {
+        col = mix(col, uCoatMouth, 1.0 - smoothstep(0.006, 0.011, smileD));
+      }
+      float tScale = 0.80 + 0.26 * lickOut;
+      float tDist = length(mp / (vec2(0.032, 0.044) * tScale));
+      if (tDist < 1.0) {
+        vec3 tCol = mix(vec3(0.95, 0.44, 0.55), vec3(1.0, 0.72, 0.78), smoothstep(0.014, -0.028, mp.y));
+        float groove = exp(-mp.x * mp.x * 16000.0) * smoothstep(-0.024, 0.018, mp.y);
+        tCol = mix(tCol, vec3(0.78, 0.26, 0.38), groove * 0.45);
+        col = mix(col, tCol, 1.0 - smoothstep(0.80, 1.0, tDist));
       }
     }
 
@@ -1025,11 +1124,21 @@ void main() {
   }
 
   float borderW = 0.041;
-  float haloA = (1.0 - smoothstep(borderW, borderW + px * 2.4, minDist)) * 0.16;
-  if (haloA > 0.001) {
-    vec3 haloPre = vec3(0.10, 0.09, 0.12) * haloA;
-    outCol = haloPre + outCol * (1.0 - haloA);
-    outA = haloA + outA * (1.0 - haloA);
+  if (uGlowRim > 0.5) {
+    float glowA = (1.0 - smoothstep(borderW, borderW + px * 8.5, minDist)) * 0.52;
+    if (glowA > 0.001) {
+      vec3 glowCol = mix(uCoatEye, vec3(1.0), 0.25);
+      vec3 glowPre = glowCol * glowA;
+      outCol = glowPre + outCol * (1.0 - glowA);
+      outA = glowA + outA * (1.0 - glowA);
+    }
+  } else {
+    float haloA = (1.0 - smoothstep(borderW, borderW + px * 2.4, minDist)) * 0.16;
+    if (haloA > 0.001) {
+      vec3 haloPre = vec3(0.10, 0.09, 0.12) * haloA;
+      outCol = haloPre + outCol * (1.0 - haloA);
+      outA = haloA + outA * (1.0 - haloA);
+    }
   }
 
   float whiteA = 1.0 - smoothstep(borderW - px * 0.85, borderW + px * 0.85, minDist);
@@ -1215,6 +1324,17 @@ export class SdfCat {
       wavePhase: 0.0,
       prevHeading: null,
     };
+    this.gaze = {
+      eyeX: 0, eyeY: 0,
+      targetEyeX: 0, targetEyeY: 0,
+      yaw: 0, yawVel: 0, targetYaw: 0,
+      pitch: 0, pitchVel: 0, targetPitch: 0,
+      roll: 0, rollVel: 0, targetRoll: 0,
+      leanX: 0, leanY: 0,
+      earLag: 0,
+      energy: 0,
+      active: false,
+    };
 
     this.glCanvas = document.createElement('canvas');
     this.glCanvas.width = this.w;
@@ -1313,6 +1433,9 @@ export class SdfCat {
         coatCrease: u('uCoatCrease'),
         coatEarInner: u('uCoatEarInner'),
         coatEye: u('uCoatEye'),
+        coatEyeR: u('uCoatEyeR'),
+        eyeLook: u('uEyeLook'),
+        glowRim: u('uGlowRim'),
         coatPupil: u('uCoatPupil'),
         coatNose: u('uCoatNose'),
         coatMouth: u('uCoatMouth'),
@@ -1353,12 +1476,15 @@ export class SdfCat {
     };
   }
 
-  buildPose(state) {
+  buildPose(state, gaze = null) {
     const action = state.action || 'idle';
     const coat = COATS[state.coat] || COATS.black;
     const phase = Number.isFinite(state.phase) ? clamp(state.phase, 0, 0.9999) : 0;
     const p = phase * Math.PI * 2;
     const rollDir = state.rollDir < 0 ? -1 : 1;
+    const eyeLookX = gaze ? gaze.eyeX : (Number.isFinite(state.eyeLookX) ? clamp(state.eyeLookX, -1, 1) : 0);
+    const eyeLookY = gaze ? gaze.eyeY : (Number.isFinite(state.eyeLookY) ? clamp(state.eyeLookY, -1, 1) : 0);
+    const gazeMag = Math.min(1, Math.hypot(eyeLookX, eyeLookY));
 
     // Default neutral standing pose (meters-ish toy scale, z = 0 ground).
     let rump = [-0.21, 0.0, 0.29];
@@ -1411,6 +1537,7 @@ export class SdfCat {
       tail[3][1] += Math.sin(p - 1.6) * 0.072;
       tail[4][1] += Math.sin(p - 2.1) * 0.092;
       tail[4][2] += Math.cos(p - 1.8) * 0.018;
+      headPitch += -eyeLookY * 0.12;
       if (phase > 0.76 && phase < 0.84) eyeMode = 1;
     } else if (action === 'walk') {
       // True 4-beat feline lateral sequence: BL(0.00) -> FL(0.25) -> BR(0.50) -> FR(0.75)
@@ -1470,23 +1597,52 @@ export class SdfCat {
         [rump[0] - 0.48, Math.sin(p - 2.3) * 0.106, rump[2] + 0.14 + Math.sin(p - 2.3) * 0.052],
       ];
     } else if (action === 'sit' || action === 'load') {
+      const isInteractiveStandby = action === 'sit' && state.activeToy && state.activeToy !== 'none' && !state.toyMenuOpen;
+      const br = Math.sin(p) * 0.012;
       rump = [-0.13, 0.0, 0.18];
-      mid = [-0.02, 0.0, 0.27];
-      chest = [0.10, 0.0, 0.38];
+      mid = [-0.02, 0.0, 0.27 + br * 0.5];
+      chest = [0.10, 0.0, 0.38 + br * 0.8];
       radii = [0.19, 0.17, 0.155];
-      head = [0.13, 0.0, 0.57];
+      head = [0.13, 0.0, 0.57 + br];
       legs.fl = [[0.10, -0.09, 0.33], [0.16, -0.095, 0.18], [0.18, -0.085, 0.055]];
       legs.fr = [[0.10,  0.09, 0.33], [0.16,  0.095, 0.18], [0.18,  0.085, 0.055]];
       legs.bl = [[-0.14, -0.12, 0.16], [-0.08, -0.15, 0.10], [0.02, -0.14, 0.055]];
       legs.br = [[-0.14,  0.12, 0.16], [-0.08,  0.15, 0.10], [0.02,  0.14, 0.055]];
-      tail = [
-        [-0.22, 0.06, 0.12],
-        [-0.28, 0.21, 0.08],
-        [-0.18, 0.30, 0.06],
-        [-0.02, 0.29 + Math.sin(p - 0.8) * 0.032, 0.058],
-        [0.12, 0.23 + Math.sin(p - 1.5) * 0.052, 0.06],
-      ];
-      if (action === 'sit' && phase > 0.76 && phase < 0.85) eyeMode = 1;
+      if (isInteractiveStandby) {
+        const g = gaze || { leanX: eyeLookX, leanY: eyeLookY, yaw: clamp(-eyeLookX * 0.56, -0.56, 0.56), pitch: 0.02 - eyeLookY * 0.22, roll: eyeLookX * 0.10, earLag: 0, energy: 0 };
+        mid[1] += -g.leanX * 0.010;
+        chest[0] += Math.max(0, g.leanY) * 0.010;
+        chest[1] += -g.leanX * 0.022;
+        head[0] += Math.max(0, g.leanY) * 0.022;
+        head[1] += -g.leanX * 0.046;
+        head[2] += -g.leanY * 0.026;
+        headYaw = g.yaw;
+        headPitch = g.pitch;
+        headRoll = g.roll;
+        earSwivel = [g.leanX * 0.15 + g.earLag, -g.leanX * 0.11 - g.earLag];
+        pupilScale = 1.12 + g.energy * 0.10;
+        const swish = Math.sin(p * 2.0) * (0.045 + g.energy * 0.04);
+        tail = [
+          [-0.22, 0.06, 0.12],
+          [-0.28, 0.21, 0.08],
+          [-0.18, 0.30, 0.06],
+          [-0.02, 0.29 + swish * 0.7, 0.058],
+          [0.12, 0.23 + swish, 0.06],
+        ];
+        if (phase > 0.84 && phase < 0.885) eyeMode = 1;
+      } else {
+        tail = [
+          [-0.22, 0.06, 0.12],
+          [-0.28, 0.21, 0.08],
+          [-0.18, 0.30, 0.06],
+          [-0.02, 0.29 + Math.sin(p - 0.8) * 0.032, 0.058],
+          [0.12, 0.23 + Math.sin(p - 1.5) * 0.052, 0.06],
+        ];
+        if (action === 'sit') {
+          headPitch += -eyeLookY * 0.12;
+          if (phase > 0.76 && phase < 0.85) eyeMode = 1;
+        }
+      }
       if (action === 'load') showSpinner = 1.0;
     } else if (action === 'left' || action === 'right' || action === 'both') {
       // 4-stage paw swat: wind-up (0-.20) -> fast strike (.20-.44) -> impact hold (.44-.62) -> retract (.62-1.0)
@@ -1640,19 +1796,23 @@ export class SdfCat {
         [-0.73, 0.04, 0.10],
       ];
     } else if (action === 'lie') {
-      // Relaxed sphinx loaf: head still up & drowsy, front paws tucked neatly forward, lazy tail-tip twitch
+      // Relaxed sphinx loaf with organic eye-led spring head turn & subtle shoulder lean
       const br = Math.sin(p) * 0.014;
-      const twitch = Math.pow(Math.max(0, Math.sin(p * 2.0)), 4.0) * 0.045;
+      const g = gaze || { leanX: eyeLookX, leanY: eyeLookY, yaw: clamp(-eyeLookX * 0.56, -0.56, 0.56), pitch: -0.04 - eyeLookY * 0.24, roll: eyeLookX * 0.11, earLag: 0, energy: 0 };
+      const twitch = Math.pow(Math.max(0, Math.sin(p * 2.0)), 4.0) * 0.035 + Math.sin(p * 3.0) * 0.045 * g.energy;
       rump = [-0.16, 0.0, 0.15 + br * 0.4];
-      mid = [0.0, 0.0, 0.17 + br * 0.6];
-      chest = [0.15, 0.0, 0.18 + br * 0.5];
+      mid = [0.0, -g.leanX * 0.010, 0.17 + br * 0.6];
+      chest = [0.15 + Math.max(0, g.leanY) * 0.012, -g.leanX * 0.026, 0.18 + br * 0.5 - g.leanY * 0.010];
       radii = [0.18, 0.17, 0.16];
-      head = [0.22, 0.0, 0.36 + br * 0.6];
-      headPitch = -0.05;
-      headRoll = 0.06;
-      earFold = 0.12;
-      upperLid = 0.46;
-      if (phase > 0.72 && phase < 0.86) eyeMode = 1;
+      head = [0.22 + Math.max(0, g.leanY) * 0.028, -g.leanX * 0.052, 0.36 + br * 0.6 - g.leanY * 0.032];
+      headYaw = g.yaw;
+      headPitch = g.pitch;
+      headRoll = g.roll;
+      earFold = 0.10 * (1 - gazeMag * 0.75);
+      earSwivel = [g.leanX * 0.15 + g.earLag, -g.leanX * 0.11 - g.earLag];
+      pupilScale = 1.0 + g.energy * 0.14;
+      upperLid = 0.14 * (1 - gazeMag);
+      if (phase > 0.82 && phase < 0.87) eyeMode = 1;
       shadowInfo = [0.64, 0.40];
       legs.fl = [[0.14, -0.09, 0.15], [0.22, -0.095, 0.09], [0.29, -0.075, 0.055]];
       legs.fr = [[0.14,  0.09, 0.15], [0.22,  0.095, 0.09], [0.29,  0.075, 0.055]];
@@ -1708,25 +1868,403 @@ export class SdfCat {
         [-0.31, 0.30, 0.68 + arch * 0.08],
         [-0.20, 0.32, 0.75 + arch * 0.08],
       ];
+    } else if (action === 'feed' || action === 'groom') {
+      const easeCos = (t) => 0.5 - 0.5 * Math.cos(clamp(t, 0, 1) * Math.PI);
+      const lerp3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+      const lerpLeg = (a, b, t) => [lerp3(a[0], b[0], t), lerp3(a[1], b[1], t), lerp3(a[2], b[2], t)];
+      const bez3 = (a, b, cPt, t) => {
+        const mt = 1 - t;
+        return [
+          mt * mt * a[0] + 2 * mt * t * b[0] + t * t * cPt[0],
+          mt * mt * a[1] + 2 * mt * t * b[1] + t * t * cPt[1],
+          mt * mt * a[2] + 2 * mt * t * b[2] + t * t * cPt[2],
+        ];
+      };
+      const bezLeg = (a, b, cPt, t) => [bez3(a[0], b[0], cPt[0], t), bez3(a[1], b[1], cPt[1], t), bez3(a[2], b[2], cPt[2], t)];
+
+      const computeGroom = (u, fromEatingBow) => {
+        const FR_REST = [[0.10, 0.095, 0.34], [0.16, 0.100, 0.18], [0.18, 0.085, 0.055]];
+        const FR_LICK = [[0.12, 0.120, 0.34], [0.23, 0.225, 0.29], [0.37, 0.105, 0.35]];
+        const FR_OVER_EAR = [[0.12, 0.125, 0.35], [0.13, 0.335, 0.47], [0.15, 0.295, 0.71]];
+        const FR_MID_CHEEK = [[0.12, 0.125, 0.35], [0.21, 0.335, 0.38], [0.28, 0.315, 0.50]];
+        const FR_LOW_CHEEK = [[0.12, 0.120, 0.34], [0.25, 0.275, 0.30], [0.37, 0.145, 0.36]];
+        const FL_SIT = [[0.10, -0.095, 0.34], [0.16, -0.100, 0.18], [0.18, -0.085, 0.055]];
+        const FL_BOW = [[0.14, -0.095, 0.23], [0.26, -0.105, 0.14], [0.31, -0.085, 0.055]];
+        const FR_BOW = [[0.14,  0.095, 0.23], [0.20,  0.105, 0.14], [0.22,  0.085, 0.055]];
+        const FR_HALF = lerpLeg(FR_REST, FR_LICK, 0.52);
+
+        const faceWashStroke = (wu, depthScale) => {
+          rump = [-0.13, 0.0, 0.19];
+          mid = [0.0, 0.0, 0.27];
+          chest = [0.10, 0.0, 0.38];
+          head = [0.14, 0.0, 0.56];
+          eyeMode = 2;
+          mouthMode = 0;
+          blush = 0.48;
+          legs.fl = FL_SIT;
+          if (wu < 0.28) {
+            const t = easeCos(wu / 0.28);
+            const yBump = 0.065 * Math.sin(t * Math.PI);
+            const leg = lerpLeg(FR_LICK, FR_OVER_EAR, t);
+            leg[1][1] += yBump * 0.7;
+            leg[2][1] += yBump;
+            legs.fr = leg;
+            const earPress = Math.sin(clamp((wu - 0.18) / 0.42, 0, 1) * Math.PI);
+            earSwivel = [0.06, -0.35 - 0.55 * earPress];
+            headYaw = 0.24;
+            headPitch = -0.12 + 0.04 * t;
+            headRoll = -0.13 - 0.03 * t;
+          } else if (wu < 0.82) {
+            const s = easeCos((wu - 0.28) / 0.54);
+            const lean = Math.sin(s * Math.PI) * depthScale;
+            legs.fr = bezLeg(FR_OVER_EAR, FR_MID_CHEEK, FR_LOW_CHEEK, s);
+            const earPress = Math.sin(clamp((wu - 0.20) / 0.42, 0, 1) * Math.PI);
+            earSwivel = [0.06, -0.35 - 0.55 * earPress];
+            chest[1] = -0.014 * lean;
+            head[1] = -0.022 * lean;
+            head[2] = 0.56 - 0.018 * lean;
+            headYaw = 0.24 - 0.12 * s;
+            headPitch = -0.08 - 0.11 * lean;
+            headRoll = -0.16 - 0.14 * lean;
+          } else {
+            const t = easeCos((wu - 0.82) / 0.18);
+            legs.fr = lerpLeg(FR_LOW_CHEEK, FR_LICK, t);
+            earSwivel = [0.06 - 0.01 * t, -0.35 * (1 - t) + 0.05 * t];
+            headYaw = 0.12 + 0.12 * t;
+            headPitch = -0.08 - 0.04 * t;
+            headRoll = -0.16 + 0.03 * t;
+          }
+        };
+
+        legs.bl = [[-0.14, -0.115, 0.18], [-0.09, -0.135, 0.11], [-0.01, -0.125, 0.055]];
+        legs.br = [[-0.14,  0.115, 0.18], [-0.09,  0.135, 0.11], [-0.01,  0.125, 0.055]];
+
+        if (u < 0.10) {
+          // 1) Snappy sit-up & content lip-lick, starting smooth paw lift at u=0.04..0.10
+          const t = easeCos(u / 0.10);
+          const liftT = easeCos((u - 0.04) / 0.06);
+          if (fromEatingBow) {
+            rump = [-0.13, 0.0, 0.19];
+            mid = [0.0, 0.0, 0.23 + 0.04 * t];
+            chest = [0.17 - 0.07 * t, 0.0, 0.23 + 0.15 * t];
+            head = [0.30 - 0.16 * t, 0.0, 0.27 + 0.29 * t];
+            headYaw = 0.24 * t;
+            headPitch = -0.22 + 0.10 * t;
+            headRoll = -0.13 * t;
+            legs.fl = lerpLeg(FL_BOW, FL_SIT, t);
+            const baseR = lerpLeg(FR_BOW, FR_REST, t);
+            legs.fr = lerpLeg(baseR, FR_LICK, 0.52 * liftT);
+          } else {
+            rump = [-0.13, 0.0, 0.19];
+            mid = [0.0, 0.0, 0.27];
+            chest = [0.10, 0.0, 0.38];
+            head = [0.14, 0.0, 0.56];
+            headYaw = 0.24 * t;
+            headPitch = -0.12 * t;
+            headRoll = -0.13 * t;
+            legs.fl = FL_SIT;
+            legs.fr = lerpLeg(FR_REST, FR_HALF, liftT);
+          }
+          earSwivel = [0.05 * t, 0.05 * t];
+          eyeMode = 2;
+          mouthMode = 3;
+          blush = 0.42;
+        } else if (u < 0.38) {
+          // 2) Delicate Paw-Lick #1 (2 unhurried coupled head + paw licks, paw clearly below eyes!)
+          const lu = (u - 0.10) / 0.28;
+          const finishLift = easeCos(lu / 0.16);
+          const stroke = lu < 0.16 ? 0 : (((lu - 0.16) / 0.84) * 2.0) % 1.0;
+          const dip = Math.sin(stroke * Math.PI);
+          rump = [-0.13, 0.0, 0.19];
+          mid = [0.0, 0.0, 0.27];
+          chest = [0.10, 0.0, 0.38];
+          head = [0.14, 0.0, 0.56 - 0.022 * dip];
+          headYaw = 0.24;
+          headPitch = -0.12 - 0.10 * dip;
+          headRoll = -0.13 - 0.05 * dip;
+          earSwivel = [0.05, 0.05];
+          eyeMode = 2;
+          mouthMode = 3;
+          blush = 0.44;
+          legs.fl = FL_SIT;
+          const lickPaw = [
+            FR_LICK[0],
+            [FR_LICK[1][0], FR_LICK[1][1], FR_LICK[1][2] + 0.012 * dip],
+            [FR_LICK[2][0] - 0.012 * dip, FR_LICK[2][1], FR_LICK[2][2] + 0.020 * dip],
+          ];
+          legs.fr = lu < 0.16 ? lerpLeg(FR_HALF, FR_LICK, finishLift) : lickPaw;
+        } else if (u < 0.60) {
+          // 3) Big Circular Ear-to-Cheek Face Wash #1 (asymmetric right-ear squish!)
+          faceWashStroke((u - 0.38) / 0.22, 1.0);
+        } else if (u < 0.72) {
+          // 4) Quick Mid-Wash Paw Re-Lick (1 crisp coupled lick)
+          const ru = (u - 0.60) / 0.12;
+          const dip = Math.sin(ru * Math.PI);
+          rump = [-0.13, 0.0, 0.19];
+          mid = [0.0, 0.0, 0.27];
+          chest = [0.10, 0.0, 0.38];
+          head = [0.14, 0.0, 0.56 - 0.020 * dip];
+          headYaw = 0.24;
+          headPitch = -0.12 - 0.09 * dip;
+          headRoll = -0.13 - 0.04 * dip;
+          earSwivel = [0.05, 0.05];
+          eyeMode = 2;
+          mouthMode = 3;
+          blush = 0.46;
+          legs.fl = FL_SIT;
+          legs.fr = [
+            FR_LICK[0],
+            [FR_LICK[1][0], FR_LICK[1][1], FR_LICK[1][2] + 0.012 * dip],
+            [FR_LICK[2][0] - 0.012 * dip, FR_LICK[2][1], FR_LICK[2][2] + 0.018 * dip],
+          ];
+        } else if (u < 0.90) {
+          // 5) Big Circular Ear-to-Cheek Face Wash #2
+          faceWashStroke((u - 0.72) / 0.18, 1.12);
+        } else {
+          // 6) Content Paw Lower & Proud Settle
+          const su = (u - 0.90) / 0.10;
+          const s = easeCos(su);
+          const sway = Math.sin(su * Math.PI) * 0.06;
+          rump = [-0.13, 0.0, 0.19];
+          mid = [0.0, sway * 0.15, 0.27];
+          chest = [0.10, sway * 0.25, 0.38];
+          head = [0.14, sway * 0.30, 0.56];
+          headYaw = 0.24 * (1 - s);
+          headPitch = -0.12 * (1 - s) + 0.04 * s;
+          headRoll = -0.13 * (1 - s) + sway;
+          earSwivel = [0.05 * (1 - s), 0.05 * (1 - s)];
+          eyeMode = 2;
+          mouthMode = 0;
+          blush = 0.44;
+          legs.fl = FL_SIT;
+          legs.fr = lerpLeg(FR_LICK, FR_REST, s);
+        }
+
+        const tw = Math.sin(p * 2.5) * 0.032;
+        tail = [
+          [-0.22, 0.06, 0.13],
+          [-0.30, 0.22, 0.09],
+          [-0.24, 0.33, 0.065],
+          [-0.08, 0.36 + tw * 0.6, 0.062],
+          [0.08, 0.33 + tw, 0.064],
+        ];
+      };
+
+      radii = [0.185, 0.165, 0.155];
+      if (action === 'groom') {
+        computeGroom(phase, false);
+      } else if (phase < 0.10) {
+        const u = phase / 0.10;
+        const s = easeCos(u);
+        rump = [-0.14, 0.0, 0.20];
+        mid = [0.0, 0.0, 0.27 - s * 0.04];
+        chest = [0.13 + s * 0.04, 0.0, 0.34 - s * 0.11];
+        head = [0.20 + s * 0.10, 0.0, 0.48 - s * 0.21];
+        headPitch = -0.28 * s;
+        pupilScale = 1.22;
+        blush = 0.16 * s;
+        legs.bl = [[-0.14, -0.115, 0.18], [-0.09, -0.135, 0.11], [-0.01, -0.125, 0.055]];
+        legs.br = [[-0.14,  0.115, 0.18], [-0.09,  0.135, 0.11], [-0.01,  0.125, 0.055]];
+        legs.fl = [[0.14, -0.095, 0.26 - s * 0.03], [0.22 + s * 0.04, -0.105, 0.14], [0.24 + s * 0.07, -0.085, 0.055]];
+        legs.fr = [[0.14,  0.095, 0.26 - s * 0.03], [0.20,  0.105, 0.14], [0.22,  0.085, 0.055]];
+        tail = [
+          [-0.23, 0.06, 0.19],
+          [-0.35, 0.18 + Math.sin(p * 3) * 0.05, 0.32],
+          [-0.36, 0.28 + Math.sin(p * 3 - 0.8) * 0.08, 0.49],
+          [-0.29, 0.32 + Math.sin(p * 3 - 1.5) * 0.11, 0.64],
+          [-0.19, 0.33 + Math.sin(p * 3 - 2.0) * 0.12, 0.72],
+        ];
+      } else if (phase < 0.44) {
+        const bu = (((phase - 0.10) / 0.34) * 4.0) % 1.0;
+        const isBite = bu < 0.38;
+        const biteAmt = isBite ? Math.sin((bu / 0.38) * Math.PI) : 0.0;
+        const chewAmt = !isBite ? Math.sin(((bu - 0.38) / 0.62) * Math.PI) : 0.0;
+        rump = [-0.14, 0.0, 0.20];
+        mid = [0.0, 0.0, 0.23 + chewAmt * 0.01];
+        chest = [0.17, 0.0, 0.23 + chewAmt * 0.015];
+        head = [0.30, 0.0, 0.27 - biteAmt * 0.03 + chewAmt * 0.02];
+        headPitch = isBite ? (-0.28 - biteAmt * 0.06) : (-0.22 + chewAmt * 0.03);
+        headRoll = !isBite ? Math.sin(((phase - 0.10) / 0.34) * Math.PI * 8.0) * 0.07 : 0.0;
+        earFold = 0.16 * biteAmt;
+        eyeMode = isBite ? 0 : 2;
+        mouthOpen = biteAmt > 0.25 ? 1.0 : 0.0;
+        mouthMode = isBite ? 1 : 0;
+        blush = 0.36;
+        legs.bl = [[-0.14, -0.115, 0.18], [-0.09, -0.135, 0.11], [-0.01, -0.125, 0.055]];
+        legs.br = [[-0.14,  0.115, 0.18], [-0.09,  0.135, 0.11], [-0.01,  0.125, 0.055]];
+        legs.fl = [[0.14, -0.095, 0.23], [0.26, -0.105, 0.14], [0.31, -0.085, 0.055]];
+        legs.fr = [[0.14,  0.095, 0.23], [0.20,  0.105, 0.14], [0.22,  0.085, 0.055]];
+        tail = [
+          [-0.23, 0.06, 0.19],
+          [-0.35, 0.18 + Math.sin(p * 3) * 0.05, 0.32],
+          [-0.36, 0.28 + Math.sin(p * 3 - 0.8) * 0.08, 0.49],
+          [-0.29, 0.32 + Math.sin(p * 3 - 1.5) * 0.11, 0.64],
+          [-0.19, 0.33 + Math.sin(p * 3 - 2.0) * 0.12, 0.72],
+        ];
+      } else {
+        computeGroom((phase - 0.44) / 0.56, true);
+      }
     } else if (action === 'peek') {
+      const g = gaze || { leanX: eyeLookX, leanY: eyeLookY, yaw: clamp(-eyeLookX * 0.56, -0.56, 0.56), pitch: 0.02 - eyeLookY * 0.24, roll: eyeLookX * 0.11, earLag: 0, energy: 0 };
       peekMode = 1;
       rump = [-0.15, 0.0, -0.02];
       mid = [-0.10, 0.0, 0.02];
-      chest = [-0.04, 0.0, 0.06];
+      chest = [-0.04, -g.leanX * 0.022, 0.06];
       radii = [0.135, 0.145, 0.155];
-      head = [0.04, 0.0, 0.23 + Math.sin(p) * 0.012];
-      headYaw = Math.sin(p) * 0.18;
-      headPitch = 0.05 + Math.sin(p) * 0.03;
-      headRoll = Math.sin(p) * 0.08;
-      earSwivel = [Math.sin(p) * 0.22, -Math.sin(p + 0.5) * 0.20];
-      pupilScale = 1.12;
-      if (phase > 0.78 && phase < 0.85) eyeMode = 1;
-      legs.fl = [[0.02, -0.14, 0.04], [0.13, -0.16, 0.045], [0.22, -0.155, 0.038]];
-      legs.fr = [[0.02,  0.14, 0.04], [0.13,  0.16, 0.045], [0.22,  0.155, 0.038]];
+      head = [0.04 + Math.max(0, g.leanY) * 0.024, -g.leanX * 0.050, 0.23 + Math.sin(p) * 0.006 - g.leanY * 0.028];
+      headYaw = g.yaw;
+      headPitch = g.pitch;
+      headRoll = g.roll;
+      earSwivel = [g.leanX * 0.15 + g.earLag, -g.leanX * 0.11 - g.earLag];
+      pupilScale = 1.10 + g.energy * 0.12;
+      if (phase > 0.83 && phase < 0.875) eyeMode = 1;
+      legs.fl = [[0.02, -0.14 - g.leanX * 0.012, 0.04], [0.13, -0.16, 0.045], [0.22, -0.155, 0.038]];
+      legs.fr = [[0.02,  0.14 - g.leanX * 0.012, 0.04], [0.13,  0.16, 0.045], [0.22,  0.155, 0.038]];
       legRadii[0] = 0.058;
       legRadii[1] = 0.058;
       legRadii[2] = 0.001;
       legRadii[3] = 0.001;
+    } else if (action === 'pounce') {
+      // 4-stage cat pounce: crouch wiggle (0-.24) -> stretched leap (.24-.64) -> slam (.64-.84) -> recover (.84-1)
+      if (phase < 0.24) {
+        const u = phase / 0.24;
+        const wig = Math.sin(u * Math.PI * 5.0) * 0.032;
+        rump = [-0.21, wig, 0.27];
+        mid = [-0.02, wig * 0.35, 0.21];
+        chest = [0.17, 0.0, 0.16];
+        radii = [0.165, 0.16, 0.155];
+        head = [0.27, 0.0, 0.34];
+        headPitch = -0.10;
+        earFold = 0.30;
+        pupilScale = 1.24;
+        shadowInfo = [0.68, 0.36];
+        legs.fl = [[0.16, -0.095, 0.16], [0.24, -0.105, 0.09], [0.27, -0.095, 0.055]];
+        legs.fr = [[0.16,  0.095, 0.16], [0.24,  0.105, 0.09], [0.27,  0.095, 0.055]];
+        legs.bl = [[-0.20, -0.11 + wig * 0.5, 0.24], [-0.24, -0.125, 0.12], [-0.21, -0.115, 0.055]];
+        legs.br = [[-0.20,  0.11 + wig * 0.5, 0.24], [-0.24,  0.125, 0.12], [-0.21,  0.115, 0.055]];
+        tail = [
+          [-0.31, wig * 1.1, 0.26],
+          [-0.45, -wig * 0.6, 0.22],
+          [-0.56, wig * 0.5, 0.26],
+          [-0.63, -wig * 0.8, 0.36],
+          [-0.66, wig * 0.4, 0.46],
+        ];
+      } else if (phase < 0.64) {
+        const u = (phase - 0.24) / 0.40;
+        const arc = Math.sin(u * Math.PI);
+        rump = [-0.26, 0.0, 0.28 + arc * 0.14];
+        mid = [0.0, 0.0, 0.30 + arc * 0.16];
+        chest = [0.24, 0.0, 0.26 + arc * 0.12];
+        radii = [0.15, 0.145, 0.155];
+        head = [0.35, 0.0, 0.46 + arc * 0.10];
+        headPitch = -0.06;
+        earFold = 0.22;
+        pupilScale = 1.28;
+        shadowInfo = [0.64 - arc * 0.18, 0.32 - arc * 0.08];
+        legs.fl = [[0.23, -0.09, 0.25 + arc * 0.11], [0.38, -0.095, 0.18 + arc * 0.08], [0.52, -0.085, 0.12 + arc * 0.06]];
+        legs.fr = [[0.23,  0.09, 0.25 + arc * 0.11], [0.38,  0.095, 0.18 + arc * 0.08], [0.52,  0.085, 0.12 + arc * 0.06]];
+        legs.bl = [[-0.25, -0.10, 0.27 + arc * 0.13], [-0.40, -0.105, 0.20 + arc * 0.11], [-0.52, -0.10, 0.15 + arc * 0.10]];
+        legs.br = [[-0.25,  0.10, 0.27 + arc * 0.13], [-0.40,  0.105, 0.20 + arc * 0.11], [-0.52,  0.10, 0.15 + arc * 0.10]];
+        tail = [
+          [-0.36, 0.0, 0.30 + arc * 0.12],
+          [-0.50, 0.02, 0.34 + arc * 0.10],
+          [-0.62, 0.05, 0.39 + arc * 0.06],
+          [-0.72, 0.07, 0.45 + arc * 0.03],
+          [-0.78, 0.08, 0.50],
+        ];
+      } else if (phase < 0.84) {
+        rump = [-0.21, 0.0, 0.26];
+        mid = [0.0, 0.0, 0.21];
+        chest = [0.19, 0.0, 0.18];
+        radii = [0.168, 0.162, 0.158];
+        head = [0.30, 0.0, 0.36];
+        headPitch = -0.18;
+        earFold = 0.18;
+        pupilScale = 1.22;
+        shadowInfo = [0.72, 0.38];
+        legs.fl = [[0.18, -0.095, 0.18], [0.34, -0.105, 0.095], [0.46, -0.095, 0.055]];
+        legs.fr = [[0.18,  0.095, 0.18], [0.34,  0.105, 0.095], [0.46,  0.095, 0.055]];
+        legs.bl = [[-0.20, -0.11, 0.24], [-0.24, -0.12, 0.13], [-0.20, -0.11, 0.055]];
+        legs.br = [[-0.20,  0.11, 0.24], [-0.24,  0.12, 0.13], [-0.20,  0.11, 0.055]];
+        tail = [
+          [-0.30, 0.0, 0.27],
+          [-0.42, 0.08, 0.36],
+          [-0.46, 0.16, 0.49],
+          [-0.40, 0.22, 0.62],
+          [-0.30, 0.24, 0.70],
+        ];
+      } else {
+        const u = (phase - 0.84) / 0.16;
+        rump = [-0.21, 0.0, 0.26 + u * 0.03];
+        mid = [0.0, 0.0, 0.21 + u * 0.09];
+        chest = [0.19, 0.0, 0.18 + u * 0.14];
+        head = [0.30 - u * 0.06, 0.0, 0.36 + u * 0.17];
+        headPitch = -0.18 * (1 - u);
+        legs.fl = [[0.18, -0.095, 0.18 + u * 0.11], [0.34 - u * 0.17, -0.10, 0.095 + u * 0.06], [0.46 - u * 0.29, -0.095, 0.055]];
+        legs.fr = [[0.18,  0.095, 0.18 + u * 0.11], [0.34 - u * 0.17,  0.10, 0.095 + u * 0.06], [0.46 - u * 0.29,  0.095, 0.055]];
+      }
+    } else if (action === 'sniff') {
+      // Calm curious nose-low sniffing (zero high-frequency twitching!)
+      const sweep = Math.sin(p);
+      const sniffBob = Math.sin(p * 2.0) * 0.008;
+      const walking = state.fixed ? (Number.isFinite(state.gait) ? state.gait > 0.1 : true) : (Number.isFinite(state.gait) && state.gait > 0.05);
+      rump = [-0.20, -sweep * 0.010, 0.30 + (walking ? Math.abs(Math.sin(p * 2.0)) * 0.012 : 0)];
+      mid = [0.0, 0.0, 0.24 + sniffBob * 0.4];
+      chest = [0.19, sweep * 0.012, 0.19];
+      radii = [0.16, 0.155, 0.152];
+      head = [0.30, sweep * 0.032, 0.30 + sniffBob];
+      headYaw = sweep * 0.28;
+      headPitch = -0.32 + sniffBob * 2.0;
+      headRoll = sweep * 0.06;
+      earSwivel = [0.14 + sweep * 0.08, 0.14 - sweep * 0.08];
+      pupilScale = 1.14;
+      shadowInfo = [0.64, 0.38];
+      if (walking) {
+        legs.bl = fourBeatLeg(phase, 0.00, -0.17, -0.105, 0.29, 0.120, 0.070, true);
+        legs.fl = fourBeatLeg(phase, 0.25,  0.17, -0.095, 0.19, 0.110, 0.062, false);
+        legs.br = fourBeatLeg(phase, 0.50, -0.17,  0.105, 0.29, 0.120, 0.070, true);
+        legs.fr = fourBeatLeg(phase, 0.75,  0.17,  0.095, 0.19, 0.110, 0.062, false);
+      } else {
+        legs.fl = [[0.18, -0.095, 0.19], [0.22, -0.10, 0.11], [0.24, -0.095, 0.055]];
+        legs.fr = [[0.18,  0.095, 0.19], [0.22,  0.10, 0.11], [0.24,  0.095, 0.055]];
+        legs.bl = [[-0.18, -0.11, 0.28], [-0.21, -0.115, 0.15], [-0.18, -0.11, 0.055]];
+        legs.br = [[-0.18,  0.11, 0.28], [-0.21,  0.115, 0.15], [-0.18,  0.11, 0.055]];
+      }
+      tail = [
+        [-0.29, 0.0, 0.33],
+        [-0.38, sweep * 0.04, 0.48],
+        [-0.40, sweep * 0.09, 0.63],
+        [-0.33, sweep * 0.13, 0.74],
+        [-0.23, sweep * 0.15, 0.80],
+      ];
+    } else if (action === 'drool') {
+      // Excited starry-eyed anticipation for dried fish!
+      const bounce = Math.abs(Math.sin(p * 3.0)) * 0.022;
+      const knead = Math.sin(p * 6.0) * 0.04;
+      rump = [-0.14, 0.0, 0.20];
+      mid = [0.0, 0.0, 0.28 + bounce * 0.5];
+      chest = [0.14, 0.0, 0.36 + bounce * 0.8];
+      radii = [0.185, 0.165, 0.155];
+      head = [0.20, 0.0, 0.54 + bounce];
+      headPitch = 0.06;
+      headRoll = Math.sin(p * 2.0) * 0.08;
+      earSwivel = [0.18, 0.18];
+      eyeMode = 5;
+      mouthOpen = 0.90;
+      mouthMode = 2;
+      blush = 0.44;
+      shadowInfo = [0.60, 0.40];
+      legs.fl = [[0.12, -0.09, 0.34], [0.18, -0.095, 0.19 + Math.max(0, knead)], [0.21, -0.085, 0.055 + Math.max(0, knead)]];
+      legs.fr = [[0.12,  0.09, 0.34], [0.18,  0.095, 0.19 + Math.max(0, -knead)], [0.21,  0.085, 0.055 + Math.max(0, -knead)]];
+      legs.bl = [[-0.14, -0.115, 0.18], [-0.09, -0.135, 0.11], [-0.01, -0.125, 0.055]];
+      legs.br = [[-0.14,  0.115, 0.18], [-0.09,  0.135, 0.11], [-0.01,  0.125, 0.055]];
+      tail = [
+        [-0.23, 0.06, 0.20],
+        [-0.35, 0.16 + Math.sin(p * 4) * 0.06, 0.35],
+        [-0.36, 0.25 + Math.sin(p * 4 - 0.8) * 0.10, 0.53],
+        [-0.29, 0.28 + Math.sin(p * 4 - 1.5) * 0.13, 0.68],
+        [-0.19, 0.29 + Math.sin(p * 4 - 2.0) * 0.14, 0.77],
+      ];
     }
 
     // Apply per-breed silhouette proportions (black = 1.0 identity)
@@ -1766,7 +2304,7 @@ export class SdfCat {
       blush = Math.max(blush, exprCfg.blush);
     } else if (
       eyeMode === 0 &&
-      !['sleep', 'lie', 'fall', 'roll', 'meow', 'purr', 'wake'].includes(action)
+      !['sleep', 'lie', 'fall', 'roll', 'meow', 'purr', 'wake', 'feed', 'groom'].includes(action)
     ) {
       upperLid = Math.max(upperLid, coat.baseLid);
       browTilt += coat.baseBrow;
@@ -1923,6 +2461,241 @@ export class SdfCat {
         c.fillStyle = '#5a6872';
         c.fillText(z.ch, z.x, z.y - p * 26 * scPx);
       }
+    } else if (action === 'feed') {
+      const mSc = this.projectToScreen([0.38, 0.0, 0.18], heading);
+      const showInlineFish = !(state.activeToy === 'fish' && !state.fixed);
+      if (showInlineFish && phase < 0.45) {
+        const drop = phase < 0.10 ? Math.min(1, phase / 0.10) : 1;
+        const bite = phase < 0.10 ? 0 : Math.min(1, (phase - 0.10) / 0.34);
+        drawDetailedFish(c, {
+          x: mSc.x + 8 * scPx,
+          y: mSc.y + 4 * scPx,
+          scale: scPx * 1.48,
+          bite,
+          timeSec: phase * 4.4,
+          dropOffset: (1 - drop) * 54 * scPx,
+          showAroma: phase < 0.15,
+          showCrumbs: phase >= 0.10,
+        });
+      }
+      if (phase >= 0.10 && phase < 0.44) {
+        c.fillStyle = '#fde68a';
+        for (let i = 0; i < 3; i++) {
+          const a = phase * 28 + i * 2.1;
+          const r = (14 + ((phase * 11 + i * 0.3) % 1) * 14) * scPx;
+          c.beginPath();
+          c.arc(mSc.x + Math.cos(a) * r, mSc.y + Math.sin(a) * r * 0.65, 3.2 * scPx, 0, Math.PI * 2);
+          c.fill();
+        }
+      }
+      if (phase >= 0.64 && phase < 0.94) {
+        // Twinkling clean-groom sparkles beside freshly licked paw / cheek
+        const spA = 0.75 + 0.25 * Math.sin(phase * 30);
+        const spB = 0.75 + 0.25 * Math.cos(phase * 26);
+        const drawCleanSpark = (sx, sy, sz) => {
+          c.save();
+          c.font = `900 ${Math.round(sz * scPx)}px "Segoe UI", system-ui, sans-serif`;
+          c.textAlign = 'center';
+          c.textBaseline = 'middle';
+          c.lineWidth = 4.5 * scPx;
+          c.strokeStyle = '#ffffff';
+          c.strokeText('✦', sx, sy);
+          c.fillStyle = '#fbbf24';
+          c.fillText('✦', sx, sy);
+          c.restore();
+        };
+        drawCleanSpark(headSc.x - 86 * scPx, headSc.y - 52 * scPx, 22 * spA);
+        drawCleanSpark(headSc.x + 68 * scPx, headSc.y - 52 * scPx, 18 * spB);
+      }
+      if (phase >= 0.90) {
+        const t = (phase - 0.90) / 0.10;
+        drawHeart(c, headSc.x - 50 * scPx, headSc.y - (78 + t * 28) * scPx, 19 * scPx, '#f287a4');
+        drawHeart(c, headSc.x + 50 * scPx, headSc.y - (86 + t * 24) * scPx, 16 * scPx, '#f5c242');
+        c.save();
+        c.translate(clamp(headSc.x + 48 * scPx, 95 * scPx, this.w - 75 * scPx), Math.max(40 * scPx, headSc.y - 98 * scPx));
+        c.scale(scPx, scPx);
+        c.fillStyle = '#ffffff';
+        c.strokeStyle = '#1e1a1e';
+        c.lineWidth = 5;
+        drawRoundRect(c, -48, -22, 96, 44, 22);
+        c.fill();
+        c.stroke();
+        c.fillStyle = '#181418';
+        c.font = '900 22px "Segoe UI", system-ui, sans-serif';
+        c.textAlign = 'center';
+        c.textBaseline = 'middle';
+        c.fillText('YUM!', 0, 1);
+        c.restore();
+      }
+    } else if (action === 'groom') {
+      if ((phase >= 0.42 && phase < 0.60) || (phase >= 0.74 && phase < 0.94)) {
+        const spA = 0.75 + 0.25 * Math.sin(phase * 32);
+        const spB = 0.75 + 0.25 * Math.cos(phase * 28);
+        const drawCleanSpark = (sx, sy, sz) => {
+          c.save();
+          c.font = `900 ${Math.round(sz * scPx)}px "Segoe UI", system-ui, sans-serif`;
+          c.textAlign = 'center';
+          c.textBaseline = 'middle';
+          c.lineWidth = 4.5 * scPx;
+          c.strokeStyle = '#ffffff';
+          c.strokeText('✦', sx, sy);
+          c.fillStyle = '#fbbf24';
+          c.fillText('✦', sx, sy);
+          c.restore();
+        };
+        drawCleanSpark(headSc.x - 86 * scPx, headSc.y - 52 * scPx, 22 * spA);
+        drawCleanSpark(headSc.x + 68 * scPx, headSc.y - 52 * scPx, 18 * spB);
+      }
+      if (phase >= 0.88) {
+        const t = (phase - 0.88) / 0.12;
+        drawHeart(c, headSc.x - 46 * scPx, headSc.y - (74 + t * 24) * scPx, 17 * scPx, '#f287a4');
+        drawHeart(c, headSc.x + 48 * scPx, headSc.y - (82 + t * 20) * scPx, 14 * scPx, '#f5c242');
+      }
+    } else if (action === 'pounce' && phase >= 0.60 && phase <= 0.88) {
+      const t = (phase - 0.60) / 0.28;
+      const pawSc = this.projectToScreen([0.46, 0.0, 0.06], heading);
+      c.save();
+      c.globalAlpha = 1 - t;
+      c.strokeStyle = '#f59e0b';
+      c.lineWidth = 5.5 * scPx;
+      c.lineCap = 'round';
+      for (let i = 0; i < 6; i++) {
+        const a = -Math.PI * 0.9 + (i / 5) * Math.PI * 1.8;
+        const r0 = (22 + t * 22) * scPx;
+        const r1 = (42 + t * 30) * scPx;
+        c.beginPath();
+        c.moveTo(pawSc.x + Math.cos(a) * r0, pawSc.y + Math.sin(a) * r0 * 0.65);
+        c.lineTo(pawSc.x + Math.cos(a) * r1, pawSc.y + Math.sin(a) * r1 * 0.65);
+        c.stroke();
+      }
+      c.restore();
+    } else if (action === 'sniff') {
+      const noseSc = this.projectToScreen([pose.head[0] + 0.16, pose.head[1], pose.head[2] - 0.05], heading);
+      c.save();
+      c.strokeStyle = '#60a5fa';
+      c.lineWidth = 4.2 * scPx;
+      c.lineCap = 'round';
+      for (let i = 0; i < 2; i++) {
+        const u = (phase * 2 + i * 0.5) % 1;
+        const sx = noseSc.x + (10 + u * 26) * scPx;
+        const sy = noseSc.y - (6 + u * 18 - i * 10) * scPx;
+        c.globalAlpha = (1 - u) * 0.92;
+        c.beginPath();
+        c.moveTo(sx - 8 * scPx, sy);
+        c.quadraticCurveTo(sx, sy - 8 * scPx, sx + 8 * scPx, sy);
+        c.stroke();
+      }
+      c.restore();
+    } else if (action === 'drool') {
+      // Animated glistening drool teardrop + twin golden sparkle stars beside cheeks
+      const mouthSc = this.projectToScreen([pose.head[0] + 0.20, pose.head[1] + 0.04, pose.head[2] - 0.11], heading);
+      const drip = (phase * 2.0) % 1;
+      const dropLen = (14 + drip * 26) * scPx;
+      c.save();
+      c.fillStyle = '#bae6fd';
+      c.strokeStyle = '#0284c7';
+      c.lineWidth = 2.8 * scPx;
+      c.beginPath();
+      c.moveTo(mouthSc.x - 4.5 * scPx, mouthSc.y);
+      c.quadraticCurveTo(mouthSc.x - 7.5 * scPx, mouthSc.y + dropLen, mouthSc.x, mouthSc.y + dropLen + 7 * scPx);
+      c.quadraticCurveTo(mouthSc.x + 7.5 * scPx, mouthSc.y + dropLen, mouthSc.x + 4.5 * scPx, mouthSc.y);
+      c.closePath();
+      c.fill();
+      c.stroke();
+      // White glossy highlight inside drool drop
+      c.fillStyle = '#ffffff';
+      c.beginPath();
+      c.ellipse(mouthSc.x - 2 * scPx, mouthSc.y + dropLen * 0.72, 2.2 * scPx, 4.5 * scPx, 0, 0, Math.PI * 2);
+      c.fill();
+
+      // Sparkle stars near cheeks
+      const drawSpark = (sx, sy, rad) => {
+        c.save();
+        c.translate(sx, sy);
+        c.fillStyle = '#facc15';
+        c.strokeStyle = '#ffffff';
+        c.lineWidth = 3.2 * scPx;
+        c.beginPath();
+        c.moveTo(0, -rad);
+        c.quadraticCurveTo(rad * 0.16, -rad * 0.16, rad, 0);
+        c.quadraticCurveTo(rad * 0.16, rad * 0.16, 0, rad);
+        c.quadraticCurveTo(-rad * 0.16, rad * 0.16, -rad, 0);
+        c.quadraticCurveTo(-rad * 0.16, -rad * 0.16, 0, -rad);
+        c.closePath();
+        c.stroke();
+        c.fill();
+        c.restore();
+      };
+      const spPulse = 0.88 + 0.18 * Math.sin(phase * Math.PI * 4);
+      drawSpark(headSc.x - 76 * scPx, headSc.y - 42 * scPx, 17 * scPx * spPulse);
+      drawSpark(headSc.x + 74 * scPx, headSc.y - 54 * scPx, 14 * scPx * (1.88 - spPulse));
+      c.restore();
+    }
+
+    // Floating Right-Hold + Wheel toy selector pill (or short confirm toast)
+    if (state.toyMenuOpen || state.toyToast) {
+      const items = [
+        { id: 'none', label: '🐾 跟随' },
+        { id: 'laser', label: '🔴 激光' },
+        { id: 'fish', label: '🐟 鱼干' },
+      ];
+      const curIdx = Math.max(0, items.findIndex((it) => it.id === (state.activeToy || 'none')));
+      const pillText = state.toyMenuOpen ? items[curIdx].label : String(state.toyToast || '');
+      const pillW = state.toyMenuOpen ? 188 * scPx : 162 * scPx;
+      const pillH = state.toyMenuOpen ? 56 * scPx : 44 * scPx;
+      const px = this.w * 0.5;
+      const py = clamp(headSc.y - 108 * scPx, pillH * 0.5 + 10 * scPx, this.h * 0.30);
+
+      c.save();
+      c.translate(px, py);
+      c.fillStyle = 'rgba(24, 24, 30, 0.90)';
+      c.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+      c.lineWidth = 4.5 * scPx;
+      drawRoundRect(c, -pillW / 2, -pillH / 2, pillW, pillH, pillH / 2);
+      c.fill();
+      c.stroke();
+
+      c.fillStyle = '#ffffff';
+      c.font = `700 ${Math.round(24 * scPx)}px "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif`;
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.fillText(pillText, 0, state.toyMenuOpen ? -6 * scPx : 1 * scPx);
+
+      if (state.toyMenuOpen) {
+        for (let i = 0; i < 3; i++) {
+          const dx = (i - 1) * 18 * scPx;
+          c.fillStyle = i === curIdx ? '#facc15' : 'rgba(255,255,255,0.40)';
+          c.beginPath();
+          c.arc(dx, 16 * scPx, (i === curIdx ? 5.2 : 3.8) * scPx, 0, Math.PI * 2);
+          c.fill();
+        }
+      }
+      c.restore();
+    }
+
+    // Legacy inline laser dot strictly for Control Panel studio mat / URL preview (desktop uses separate toy window)
+    const laserKey = state.inlineLaser ? (state.laserDot || 'none') : 'none';
+    if (laserKey !== 'none' && action !== 'sleep' && action !== 'peek') {
+      const lMap = {
+        red:   { core: '#ff3048', glow: 'rgba(255,48,72,0.52)' },
+        green: { core: '#22e568', glow: 'rgba(34,229,104,0.52)' },
+        amber: { core: '#ffbb1f', glow: 'rgba(255,187,31,0.52)' },
+      };
+      const lc = lMap[laserKey] || lMap.red;
+      const cdx = Number.isFinite(state.cursorDx) ? clamp(state.cursorDx, -0.84, 0.84) : 0.42;
+      const cdy = Number.isFinite(state.cursorDy) ? clamp(state.cursorDy, -0.84, 0.84) : 0.14;
+      const lx = (0.5 + cdx * 0.5) * this.w;
+      const ly = (0.5 + cdy * 0.5) * this.h;
+      const pulse = 1.0 + 0.14 * Math.sin((typeof performance !== 'undefined' ? performance.now() : 0) * 0.012);
+      const rg = c.createRadialGradient(lx, ly, 1, lx, ly, 18 * scPx * pulse);
+      rg.addColorStop(0, '#ffffff');
+      rg.addColorStop(0.28, lc.core);
+      rg.addColorStop(0.62, lc.glow);
+      rg.addColorStop(1, 'rgba(0,0,0,0)');
+      c.fillStyle = rg;
+      c.beginPath();
+      c.arc(lx, ly, 18 * scPx * pulse, 0, Math.PI * 2);
+      c.fill();
     }
     c.restore();
   }
@@ -2028,12 +2801,93 @@ export class SdfCat {
     return c;
   }
 
-  blendPose(target, state) {
-    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    const dt = this.lastTime > 0 ? clamp((now - this.lastTime) / 1000, 0.001, 0.05) : 0.016;
-    this.lastTime = now;
-    this.lastDt = dt;
+  stepGaze(state, dt) {
+    const action = state.action || 'idle';
+    const rawX = Number.isFinite(state.eyeLookX) ? clamp(state.eyeLookX, -1, 1) : 0;
+    const rawY = Number.isFinite(state.eyeLookY) ? clamp(state.eyeLookY, -1, 1) : 0;
+    const isInteractiveStandby = action === 'sit' && state.activeToy && state.activeToy !== 'none' && !state.toyMenuOpen;
+    const isPerched = action === 'lie' || action === 'peek' || isInteractiveStandby;
+    const hasGaze = Math.hypot(rawX, rawY) > 0.03;
+    const targetYaw = isPerched
+      ? (Number.isFinite(state.headYaw) && Math.abs(state.headYaw) > 0.001
+          ? clamp(state.headYaw, -0.62, 0.62)
+          : (hasGaze ? clamp(-rawX * 0.56, -0.56, 0.56) : 0))
+      : 0;
+    const targetPitch = isPerched ? ((action === 'lie' ? -0.04 : 0.02) - rawY * 0.24) : 0;
+    const targetRoll = isPerched ? (rawX * 0.11) : 0;
 
+    const g = this.gaze;
+    g.targetEyeX = rawX;
+    g.targetEyeY = rawY;
+    g.targetYaw = targetYaw;
+    g.targetPitch = targetPitch;
+    g.targetRoll = targetRoll;
+    g.active = isPerched;
+
+    if (state.fixed) {
+      g.eyeX = rawX;
+      g.eyeY = rawY;
+      g.yaw = targetYaw;
+      g.pitch = targetPitch;
+      g.roll = targetRoll;
+      g.leanX = rawX;
+      g.leanY = rawY;
+      g.yawVel = 0;
+      g.pitchVel = 0;
+      g.rollVel = 0;
+      g.earLag = 0;
+      g.energy = 0;
+      return g;
+    }
+
+    const safeDt = clamp(dt, 0.001, 0.04);
+    const fEye = 1 - Math.exp(-30 * safeDt);
+    const dEye = Math.hypot(rawX - g.eyeX, rawY - g.eyeY);
+    g.eyeX += (rawX - g.eyeX) * fEye;
+    g.eyeY += (rawY - g.eyeY) * fEye;
+    g.energy = clamp(g.energy * Math.exp(-3.2 * safeDt) + dEye * 2.4, 0, 1);
+
+    // 2nd-order damped springs: head follows eyes with plush settle (~4-5% overshoot, zero servo stiffness).
+    const yAcc = (targetYaw - g.yaw) * 110 - g.yawVel * 16.2;
+    g.yawVel = clamp(g.yawVel + yAcc * safeDt, -5.0, 5.0);
+    g.yaw = clamp(g.yaw + g.yawVel * safeDt, -0.66, 0.66);
+
+    const pAcc = (targetPitch - g.pitch) * 110 - g.pitchVel * 16.2;
+    g.pitchVel = clamp(g.pitchVel + pAcc * safeDt, -4.0, 4.0);
+    g.pitch = clamp(g.pitch + g.pitchVel * safeDt, -0.45, 0.45);
+
+    const rAcc = (targetRoll - g.roll) * 72 - g.rollVel * 13.5;
+    g.rollVel = clamp(g.rollVel + rAcc * safeDt, -3.5, 3.5);
+    g.roll = clamp(g.roll + g.rollVel * safeDt, -0.32, 0.32);
+
+    const fLean = 1 - Math.exp(-8.5 * safeDt);
+    const targetLeanX = isPerched ? rawX : 0;
+    const targetLeanY = isPerched ? rawY : 0;
+    g.leanX += (targetLeanX - g.leanX) * fLean;
+    g.leanY += (targetLeanY - g.leanY) * fLean;
+    g.earLag = clamp(-g.yawVel * 0.055, -0.14, 0.14);
+    return g;
+  }
+
+  isSettling() {
+    const g = this.gaze;
+    if (!g) return false;
+    return (
+      Math.abs(g.eyeX - g.targetEyeX) > 0.003 ||
+      Math.abs(g.eyeY - g.targetEyeY) > 0.003 ||
+      (g.active && (
+        Math.abs(g.yawVel) > 0.006 ||
+        Math.abs(g.pitchVel) > 0.006 ||
+        Math.abs(g.rollVel) > 0.006 ||
+        Math.abs(g.yaw - g.targetYaw) > 0.003 ||
+        Math.abs(g.pitch - g.targetPitch) > 0.003 ||
+        Math.abs(g.leanX - g.targetEyeX) > 0.005 ||
+        g.energy > 0.03
+      ))
+    );
+  }
+
+  blendPose(target, state, dt) {
     if (
       state.fixed ||
       !this.currentPose ||
@@ -2045,11 +2899,15 @@ export class SdfCat {
     }
 
     const action = state.action || 'idle';
+    const isInteractiveStandby = action === 'sit' && state.activeToy && state.activeToy !== 'none' && !state.toyMenuOpen;
+    const isPerched = action === 'lie' || action === 'peek' || isInteractiveStandby;
     const rate = ['left', 'right', 'both', 'meow'].includes(action)
       ? 26
-      : action === 'stretch'
+      : ['stretch', 'feed', 'groom'].includes(action)
         ? 18
-        : 12;
+        : isPerched
+          ? 14
+          : 12;
     const f = 1 - Math.exp(-rate * dt);
     const lerpArr = (a, b) => {
       for (let i = 0; i < a.length; i++) a[i] += (b[i] - a[i]) * f;
@@ -2060,9 +2918,16 @@ export class SdfCat {
     lerpArr(cur.chest, target.chest);
     lerpArr(cur.radii, target.radii);
     lerpArr(cur.head, target.head);
-    cur.headYaw += (target.headYaw - cur.headYaw) * f;
-    cur.headPitch += (target.headPitch - cur.headPitch) * f;
-    cur.headRoll += (target.headRoll - cur.headRoll) * f;
+    if (isPerched) {
+      // Never double-filter the 2nd-order gaze spring with a 1st-order lerp.
+      cur.headYaw = target.headYaw;
+      cur.headPitch = target.headPitch;
+      cur.headRoll = target.headRoll;
+    } else {
+      cur.headYaw += (target.headYaw - cur.headYaw) * f;
+      cur.headPitch += (target.headPitch - cur.headPitch) * f;
+      cur.headRoll += (target.headRoll - cur.headRoll) * f;
+    }
     cur.earFold += (target.earFold - cur.earFold) * f;
     lerpArr(cur.earSwivel, target.earSwivel);
     cur.upperLid += (target.upperLid - cur.upperLid) * f;
@@ -2110,7 +2975,12 @@ export class SdfCat {
     const heading = Number.isFinite(state.heading)
       ? state.heading
       : DIR8_TO_HEADING[Math.max(0, Math.min(7, Number(state.direction) || 6))];
-    const pose = this.blendPose(this.buildPose(state), state);
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const dt = this.lastTime > 0 ? clamp((now - this.lastTime) / 1000, 0.001, 0.05) : 0.016;
+    this.lastTime = now;
+    this.lastDt = dt;
+    const gaze = this.stepGaze(state, dt);
+    const pose = this.blendPose(this.buildPose(state, gaze), state, dt);
 
     gl.viewport(0, 0, this.w, this.h);
     gl.clearColor(0, 0, 0, 0);
@@ -2171,7 +3041,13 @@ export class SdfCat {
     gl.uniform3fv(u.coatShade, coat.shade);
     gl.uniform3fv(u.coatCrease, coat.crease);
     gl.uniform3fv(u.coatEarInner, coat.earInner);
-    gl.uniform3fv(u.coatEye, coat.eye);
+    const eyePreset = state.eyeColor && state.eyeColor !== 'auto' ? EYE_COLORS[state.eyeColor] : null;
+    const eyeL = eyePreset ? eyePreset.l : coat.eye;
+    const eyeR = eyePreset ? eyePreset.r : coat.eye;
+    gl.uniform3fv(u.coatEye, eyeL);
+    gl.uniform3fv(u.coatEyeR, eyeR);
+    gl.uniform2f(u.eyeLook, gaze.eyeX, gaze.eyeY);
+    gl.uniform1f(u.glowRim, state.glowRim ? 1.0 : 0.0);
     gl.uniform3fv(u.coatPupil, coat.pupil);
     gl.uniform3fv(u.coatNose, coat.nose);
     gl.uniform3fv(u.coatMouth, coat.mouth);

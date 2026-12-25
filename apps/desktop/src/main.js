@@ -5,6 +5,8 @@ import { SdfCat } from './sdf-cat.js';
 const viewParam = new URLSearchParams(location.search).get('view');
 if (viewParam === 'panel') {
   import('./panel.js').then((m) => m.mountPanel()).catch(console.error);
+} else if (viewParam === 'toy') {
+  import('./toy.js').then((m) => m.mountToy()).catch(console.error);
 } else {
   import('./style.css').then(() => bootPet()).catch(console.error);
 }
@@ -17,10 +19,12 @@ function bootPet() {
   const fixed = !native && (q.has('action') || q.has('coat'));
   const actions = [
     'idle', 'walk', 'run', 'sit', 'load', 'lie', 'sleep', 'wake',
-    'left', 'right', 'both', 'fall', 'purr', 'stretch', 'meow', 'roll', 'peek',
+    'left', 'right', 'both', 'fall', 'purr', 'stretch', 'meow', 'roll', 'peek', 'feed', 'groom',
+    'pounce', 'sniff', 'drool',
   ];
   const ACTIVE_MOTION = new Set([
-    'walk', 'run', 'roll', 'fall', 'meow', 'left', 'right', 'both', 'stretch', 'wake', 'purr', 'load',
+    'walk', 'run', 'roll', 'fall', 'meow', 'left', 'right', 'both', 'stretch', 'wake', 'purr', 'load', 'feed', 'groom',
+    'pounce', 'sniff', 'drool',
   ]);
 
   const sdfCat = new SdfCat(canvas);
@@ -30,7 +34,18 @@ function bootPet() {
     direction: 6,
     heading: 2.25,
     headYaw: 0,
+    eyeLookX: 0,
+    eyeLookY: 0,
+    cursorDx: 0,
+    cursorDy: 0,
     expr: '',
+    eyeColor: 'auto',
+    glowRim: false,
+    laserDot: 'none',
+    inlineLaser: false,
+    activeToy: 'none',
+    toyMenuOpen: false,
+    toyToast: '',
     phase: 0,
     gait: 1,
     rollDir: 1,
@@ -57,7 +72,18 @@ function bootPet() {
       direction: Math.max(0, Math.min(7, Number(q.get('dir')) || 6)),
       heading: Number.isFinite(headingParam) ? headingParam : undefined,
       headYaw: Number.isFinite(headYawParam) ? headYawParam : 0,
+      eyeLookX: Number.isFinite(Number(q.get('eyeLookX'))) ? Number(q.get('eyeLookX')) : 0,
+      eyeLookY: Number.isFinite(Number(q.get('eyeLookY'))) ? Number(q.get('eyeLookY')) : 0,
+      cursorDx: q.has('cursorDx') && Number.isFinite(Number(q.get('cursorDx'))) ? Number(q.get('cursorDx')) : 0.44,
+      cursorDy: q.has('cursorDy') && Number.isFinite(Number(q.get('cursorDy'))) ? Number(q.get('cursorDy')) : 0.14,
       expr: q.get('expr') || '',
+      eyeColor: q.get('eyeColor') || 'auto',
+      glowRim: q.get('glowRim') === '1' || q.get('glowRim') === 'true',
+      laserDot: ['red', 'green', 'amber'].includes(q.get('laserDot')) ? q.get('laserDot') : 'none',
+      inlineLaser: ['red', 'green', 'amber'].includes(q.get('laserDot')),
+      activeToy: ['none', 'laser', 'fish'].includes(q.get('activeToy')) ? q.get('activeToy') : 'none',
+      toyMenuOpen: q.get('toyMenuOpen') === '1' || q.get('toyMenuOpen') === 'true',
+      toyToast: q.get('toyToast') || '',
       phase: Math.max(0, Math.min(0.9999, Number(q.get('phase')) || 0)),
       rollDir: Number(q.get('rollDir')) < 0 ? -1 : 1,
       clothSway: q.has('clothSway') && Number.isFinite(Number(q.get('clothSway')))
@@ -103,7 +129,17 @@ function bootPet() {
       state.direction,
       state.heading,
       state.headYaw,
+      state.eyeLookX,
+      state.eyeLookY,
+      state.laserDot !== 'none' ? state.cursorDx.toFixed(2) : 0,
+      state.laserDot !== 'none' ? state.cursorDy.toFixed(2) : 0,
       state.expr,
+      state.eyeColor,
+      state.glowRim,
+      state.laserDot,
+      state.activeToy,
+      state.toyMenuOpen,
+      state.toyToast,
       state.phase,
       state.gait,
       state.rollDir,
@@ -142,6 +178,7 @@ function bootPet() {
   function loop(now) {
     requestAnimationFrame(loop);
     if (native) {
+      if (!dirty && sdfCat.isSettling()) dirty = true;
       paint();
       return;
     }
