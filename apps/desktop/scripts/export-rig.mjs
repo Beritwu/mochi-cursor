@@ -4,7 +4,7 @@ import {fileURLToPath} from 'node:url';
 import {validatePack,buildDocument} from '../src/layered-rig.js';
 const app=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const root=path.join(app,'public','rigs','mochi');
-const out=path.resolve(process.argv[2]??path.join(app,'../../art/2d/openbone'));
+const out=path.resolve(process.argv[2]??path.join(app,'dist','openbone'));
 const pack=validatePack(JSON.parse(fs.readFileSync(path.join(root,'art_pack.json'),'utf8')));
 fs.mkdirSync(out,{recursive:true});
 for(const [name,v] of Object.entries(pack.views)){

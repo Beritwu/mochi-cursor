@@ -3,7 +3,6 @@ import {listen,emit} from '@tauri-apps/api/event';
 import {isTauri} from '@tauri-apps/api/core';
 import {LayeredPet} from './layered-rig.js';
 const canvas=document.querySelector('#fallback'),ctx=canvas.getContext('2d');
-const stage=document.querySelector('#stage');stage.hidden=true;
 const native=isTauri(),q=new URLSearchParams(location.search),fixed=!native&&q.has('action');
 const actions=['idle','walk','run','sit','load','lie','sleep','wake','left','right','both','fall','purr','stretch','meow','roll'];
 const base=import.meta.env.BASE_URL,packs=new Map(),images=new Map();

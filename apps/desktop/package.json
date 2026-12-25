@@ -7,7 +7,6 @@
     "prepare-assets": "node scripts/prepare-assets.mjs",
     "build": "npm run prepare-assets && vite build",
     "dev": "npm run prepare-assets && vite --host 127.0.0.1",
-    "check-model": "node scripts/check-glb.mjs",
     "check-rig": "node scripts/check-rig.mjs",
     "export-rig": "node scripts/export-rig.mjs"
   },
@@ -15,8 +14,7 @@
     "@openbone/core": "0.5.0",
     "@openbone/render-canvas": "0.5.0",
     "@openbone/runtime": "0.5.0",
-    "@tauri-apps/api": "^2.13.0",
-    "three": "^0.180.0"
+    "@tauri-apps/api": "^2.13.0"
   },
   "devDependencies": {
     "vite": "^7.0.0"

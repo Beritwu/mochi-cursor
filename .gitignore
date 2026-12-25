@@ -3,10 +3,6 @@
 *.pdb
 *.dll
 *.log
-runtime-selftest.txt
-native-*.png
-native-*.txt
-bench-*.txt
 .env
 .env.*
 node_modules/
